@@ -12,7 +12,8 @@
 | Lake-first, verified Bronze | — | `test_exact_bytes_verified_intake_and_atomic_action`, `test_tampered_bronze_never_projects`, `test_history_reads_measurement_from_bronze` | — | — |
 | Failure, rollback, retry | `test_sentry.py::test_an_unexpected_processing_error_*` | `test_lake_failure_blocks_actions_then_restart_recovers`, `test_partial_manifest_failure_resumes_identical_ingest`, `test_action_failure_rolls_back_cooldown_and_notifications`, `test_automatic_retry_is_bounded_and_manual_retry_recovers` | `--restart` | — |
 | Source / rule pause, snapshot | — | `test_source_scoping_and_disabled_policy`, `test_removed_source_is_paused_in_existing_registry`, `test_rule_snapshot_stable_on_retry_and_disable_stops_actions` | — | — |
-| HTTP auth, origin, body | — | `test_http_auth_origin_validation_and_config` | HTTP auth | `/session` cookie path, `/health` 503 path not named in a test |
+| HTTP auth, origin, body | — | `test_http_auth_origin_validation_and_config` | HTTP auth | `/session` cookie path |
+| Ingestion readiness and historical health | — | `test_readiness_checks_transport_and_failed_receipts_without_reading_history` | Loopback HTTP with synthetic MQTT state and receipts | Running Docker and MQTT on the pilot host |
 | MQTT ack semantics | — | `test_mqtt_ack_only_after_completion_or_visible_rejection` (fake client) | MQTT ACL, broker | real broker only in manual e2e |
 | Onboarding + ACL | — | `test_onboard_*` (3 tests) | — | — |
 | Single writer lock | — | `test_single_runtime_writer` | — | — |

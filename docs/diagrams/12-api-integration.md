@@ -8,6 +8,7 @@
 |---|---|---|---|
 | `GET /` | none | — | 200 `index.html` + CSP `default-src 'self'`, `frame-ancestors 'none'` |
 | `GET /health` | none | — | 200 `healthy` / 503 `degraded` (MQTT ready, no `last_error`, snapshot healthy) |
+| `GET /ready` | none | — | 200 `ready` / 503 `not_ready` (configured MQTT worker ready, intake config valid, zero failed receipts in local SQLite) |
 | `GET /api/status` | operator | — | 200 snapshot: counts, sources, rules, last 50 events (value/unit from Bronze), last 50 notifications, rejection counts, `mqtt_connected`; 401 |
 | `POST /session` | operator bearer | — | 200 + `Set-Cookie hub_session=...; HttpOnly; SameSite=Strict; Path=/; Max-Age=3600`; 401 |
 | `POST /api/events/<source>` | per-source bearer (`secrets.json` `http`) | `application/json`, one `Content-Length`, 1–4096 bytes, no `Transfer-Encoding` | 200 complete/duplicate/paused, 422 rejected, 503 failed, 400 body code, 401 |

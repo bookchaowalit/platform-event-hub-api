@@ -229,6 +229,8 @@ CREATE TABLE IF NOT EXISTS hub_receipts (
  attempt_count INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT,
  UNIQUE(source, event_id)
 );
+CREATE INDEX IF NOT EXISTS hub_receipts_failed ON hub_receipts(status)
+ WHERE status = 'failed';
 CREATE TABLE IF NOT EXISTS hub_decisions (
  identity TEXT NOT NULL REFERENCES hub_receipts(identity), rule_id TEXT NOT NULL,
  outcome TEXT NOT NULL, PRIMARY KEY(identity, rule_id)
@@ -672,6 +674,15 @@ class Hub:
                 (limit,),
             ).fetchall()
             return [self.process(r["identity"]) for r in rows]
+
+    def ingestion_ready(self) -> bool:
+        """Check current intake configuration and any failed projected receipts."""
+        with self.lock:
+            load_config(self.config_path)
+            failed = self.conn.execute(
+                "SELECT 1 FROM hub_receipts WHERE status = 'failed' LIMIT 1"
+            ).fetchone()
+            return failed is None
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:

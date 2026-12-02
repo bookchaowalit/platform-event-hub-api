@@ -28,7 +28,7 @@ flowchart TB
 | restart | `unless-stopped` | `unless-stopped` |
 | limits | `mem_limit 512m`, `cpus 0.5` | `mem_limit 64m`, `cpus 0.25` |
 | hardening | `no-new-privileges`, `cap_drop ALL` | `no-new-privileges` |
-| healthcheck | python `urlopen http://127.0.0.1:8112/health` every 15 s, 3 retries | none |
+| healthcheck | python `urlopen http://127.0.0.1:8112/ready` every 15 s, 3 retries | none |
 | env | `EVENT_HUB_UID` / `EVENT_HUB_GID` only | `EVENT_HUB_MQTT_BIND` / `EVENT_HUB_MQTT_PORT` (host port) |
 
 Host mode (dev): `docker compose up -d mqtt` แล้ว `event_hub.py serve` บน host (README).

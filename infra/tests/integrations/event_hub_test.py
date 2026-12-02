@@ -10,6 +10,7 @@ import unittest
 from datetime import datetime, timedelta, UTC
 from http.server import HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -349,6 +350,51 @@ class HubTests(unittest.TestCase):
         assert acl.count("topic write") == 3
         assert "topic write se/events/first-device" in acl
         assert "topic write se/events/second-device" in acl
+
+    def test_readiness_checks_transport_and_failed_receipts_without_reading_history(
+        self,
+    ):
+        assert self.send(self.event(event_id="history"))["status"] == "complete"
+        mqtt = SimpleNamespace(ready=threading.Event(), last_error=None)
+        values = {"operator": "fixture-operator", "http": {}}
+        server = HTTPServer(
+            ("127.0.0.1", 0), transport.handler_for(self.hub, values, mqtt)
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def check(path):
+            try:
+                response = urlopen(
+                    f"http://127.0.0.1:{server.server_port}{path}", timeout=5
+                )
+            except HTTPError as exc:
+                response = exc
+            with response:
+                return response.status, json.load(response)
+
+        try:
+            assert check("/ready") == (503, {"status": "not_ready"})
+            mqtt.ready.set()
+            with patch.object(
+                self.hub.store, "get_bytes", side_effect=StorageError()
+            ) as read:
+                assert check("/ready") == (200, {"status": "ready"})
+                read.assert_not_called()
+                assert check("/health") == (503, {"status": "degraded"})
+                read.assert_called_once()
+            mqtt.last_error = "fixture broker error"
+            assert check("/ready") == (503, {"status": "not_ready"})
+            mqtt.last_error = None
+            with patch.object(e, "ingest_payload", side_effect=StorageError()):
+                assert self.send(self.event(event_id="retry"))["status"] == "failed"
+            assert check("/ready") == (503, {"status": "not_ready"})
+            assert self.hub.retry()[0]["status"] == "complete"
+            assert check("/ready") == (200, {"status": "ready"})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_http_auth_origin_validation_and_config(self):
         values = {"operator": "fixture-operator", "http": {"app-demo": "fixture-app"}}
