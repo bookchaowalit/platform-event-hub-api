@@ -15,7 +15,8 @@ import re
 import sqlite3
 import sys
 import threading
-from datetime import datetime, UTC
+from contextlib import closing
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,8 @@ OPS = {
 DEFAULT_CONFIG = INFRA / "event-hub/config.json"
 DEFAULT_RUNTIME = INFRA / "event-hub/.runtime"
 AUTOMATION_ID = "event-hub"
+FRESHNESS_SCHEMA = "event-hub.freshness.v1"
+DEMO_SOURCES = frozenset({"sensor-demo", "app-demo"})
 
 
 class Rejected(ValueError):
@@ -115,11 +118,12 @@ def load_config(path: Path) -> dict[str, Any]:
     sources, rules = cfg["sources"], cfg["rules"]
     if not isinstance(sources, dict) or not 1 <= len(sources) <= 100:
         raise Rejected("invalid_sources")
+    required_source_fields = {"enabled", "transport", "event_types"}
     for key, source in sources.items():
         if (
             not identifier(key)
             or not isinstance(source, dict)
-            or set(source) != {"enabled", "transport", "event_types"}
+            or set(source) - {"freshness_max_age_seconds"} != required_source_fields
         ):
             raise Rejected("invalid_source")
         if type(source["enabled"]) is not bool or source["transport"] not in (
@@ -133,6 +137,10 @@ def load_config(path: Path) -> dict[str, Any]:
             or not all(identifier(t) for t in source["event_types"])
         ):
             raise Rejected("invalid_event_types")
+        if "freshness_max_age_seconds" in source:
+            max_age = source["freshness_max_age_seconds"]
+            if key in DEMO_SOURCES or type(max_age) is not int or max_age <= 0:
+                raise Rejected("invalid_source_freshness_window")
     if not isinstance(rules, list) or len(rules) > 100:
         raise Rejected("invalid_rules")
     seen = set()
@@ -171,6 +179,81 @@ def load_config(path: Path) -> dict[str, Any]:
         ):
             raise Rejected("invalid_rule_window")
     return cfg
+
+
+def runtime_config(runtime: Path, config: Path) -> Path:
+    local = runtime / "config.json"
+    return local if config == DEFAULT_CONFIG and local.exists() else config
+
+
+def utc_text(moment: datetime) -> str:
+    return (
+        moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    )
+
+
+def freshness_report(
+    runtime: Path, config: Path = DEFAULT_CONFIG, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Read only verified-receipt metadata, including while the hub is serving."""
+    observed = datetime.now(UTC) if now is None else now
+    counts = dict.fromkeys(("fresh", "stale", "empty"), 0)
+    report: dict[str, Any] = {
+        "schema_version": FRESHNESS_SCHEMA,
+        "observed_at": utc_text(observed),
+        "status": "pending",
+        "counts": counts,
+        "latest_verified_event_at": None,
+        "latest_verified_received_at": None,
+    }
+    database = runtime / "hub.db"
+    if not database.is_file():
+        return {**report, "reason": "runtime_missing"}
+    sources = load_config(runtime_config(runtime, config))["sources"]
+    monitored = {
+        source: policy
+        for source, policy in sources.items()
+        if policy["enabled"] and "freshness_max_age_seconds" in policy
+    }
+    if not monitored:
+        return {**report, "reason": "no_monitored_sources"}
+
+    with closing(
+        sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+    ) as connection:
+        connection.execute("BEGIN")
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hub_verified_arrivals'"
+            ).fetchone()
+            is None
+        ):
+            return {**report, "reason": "projection_unavailable"}
+        for source, policy in monitored.items():
+            row = connection.execute(
+                "SELECT event_at, received_at FROM hub_verified_arrivals WHERE source = ? AND transport = ?",
+                (source, policy["transport"]),
+            ).fetchone()
+            if row is None:
+                counts["empty"] += 1
+                continue
+            event_at, received_at = map(timestamp, row)
+            if not event_at <= received_at <= observed:
+                raise Rejected("invalid_freshness_clock")
+            fresh = (observed - event_at).total_seconds() <= policy[
+                "freshness_max_age_seconds"
+            ]
+            counts["fresh" if fresh else "stale"] += 1
+            for field, when in (
+                ("latest_verified_event_at", event_at),
+                ("latest_verified_received_at", received_at),
+            ):
+                report[field] = max(report[field] or "", utc_text(when))
+
+    report["status"] = (
+        "stale" if counts["stale"] else "empty" if counts["empty"] else "ok"
+    )
+    return report
 
 
 def validate(
@@ -231,6 +314,10 @@ CREATE TABLE IF NOT EXISTS hub_receipts (
 );
 CREATE INDEX IF NOT EXISTS hub_receipts_failed ON hub_receipts(status)
  WHERE status = 'failed';
+CREATE TABLE IF NOT EXISTS hub_verified_arrivals (
+ source TEXT PRIMARY KEY, transport TEXT NOT NULL,
+ event_at TEXT NOT NULL, received_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS hub_decisions (
  identity TEXT NOT NULL REFERENCES hub_receipts(identity), rule_id TEXT NOT NULL,
  outcome TEXT NOT NULL, PRIMARY KEY(identity, rule_id)
@@ -261,11 +348,7 @@ class Hub:
     ) -> None:
         self.runtime = runtime.resolve()
         self.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.config_path = (
-            self.runtime / "config.json"
-            if config == DEFAULT_CONFIG and (self.runtime / "config.json").exists()
-            else config
-        )
+        self.config_path = runtime_config(self.runtime, config)
         load_config(self.config_path)
         self.lock = threading.RLock()
         self._file_lock = (self.runtime / "hub.lock").open("a")
@@ -556,6 +639,7 @@ class Hub:
                     raise Rejected("bronze_identity_mismatch")
                 with self.conn:
                     count = self.evaluate(row, bronze_event, cfg)
+                    self.record_verified_arrival(row, bronze_event, policy["transport"])
                     self.conn.execute(
                         "UPDATE hub_receipts SET status='complete',error_code=NULL WHERE identity=?",
                         (identity,),
@@ -583,6 +667,26 @@ class Hub:
                     "code": code,
                     "retry_exhausted": row["attempt_count"] + 1 >= 5,
                 }
+
+    def record_verified_arrival(
+        self, receipt: sqlite3.Row, event: dict[str, Any], transport: str
+    ) -> None:
+        if receipt["source"] in DEMO_SOURCES:
+            return
+        received_at = timestamp(receipt["received_at"])
+        occurred_at = timestamp(event["occurred_at"])
+        if occurred_at > received_at + timedelta(seconds=60):
+            return
+        # A small source clock lead must not extend freshness past the original receipt time.
+        event_at = min(occurred_at, received_at)
+        self.conn.execute(
+            """INSERT INTO hub_verified_arrivals (source, transport, event_at, received_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT(source) DO UPDATE SET transport=excluded.transport,
+                   event_at=excluded.event_at, received_at=excluded.received_at
+               WHERE hub_verified_arrivals.transport != excluded.transport
+                   OR hub_verified_arrivals.event_at < excluded.event_at""",
+            (receipt["source"], transport, utc_text(event_at), utc_text(received_at)),
+        )
 
     def evaluate(
         self, receipt: sqlite3.Row, obj: dict[str, Any], cfg: dict[str, Any]
@@ -768,7 +872,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=["demo", "status", "retry", "serve", "setup", "simulate", "onboard"],
+        choices=[
+            "demo",
+            "status",
+            "retry",
+            "serve",
+            "setup",
+            "simulate",
+            "onboard",
+        ],
     )
     parser.add_argument("--runtime", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
