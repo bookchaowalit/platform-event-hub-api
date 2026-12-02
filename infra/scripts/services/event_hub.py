@@ -222,16 +222,18 @@ def freshness_report(
         sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
     ) as connection:
         connection.execute("BEGIN")
-        if (
-            connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hub_verified_arrivals'"
-            ).fetchone()
-            is None
-        ):
+        arrival_columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(hub_verified_arrivals)")
+        }
+        if "receipt_identity" not in arrival_columns:
             return {**report, "reason": "projection_unavailable"}
         for source, policy in monitored.items():
             row = connection.execute(
-                "SELECT event_at, received_at FROM hub_verified_arrivals WHERE source = ? AND transport = ?",
+                """SELECT arrival.event_at, arrival.received_at FROM hub_verified_arrivals AS arrival
+                   JOIN hub_receipts AS receipt ON receipt.identity = arrival.receipt_identity
+                   WHERE arrival.source = ? AND arrival.transport = ? AND receipt.source = arrival.source
+                     AND receipt.status = 'complete' AND receipt.received_transport = arrival.transport""",
                 (source, policy["transport"]),
             ).fetchone()
             if row is None:
@@ -307,7 +309,7 @@ HUB_SCHEMA = """
 CREATE TABLE IF NOT EXISTS hub_receipts (
  identity TEXT PRIMARY KEY, source TEXT NOT NULL, event_id TEXT NOT NULL,
  canonical_sha256 TEXT NOT NULL, raw_key TEXT NOT NULL,
- received_at TEXT NOT NULL, rules_json TEXT NOT NULL,
+ received_at TEXT NOT NULL, received_transport TEXT, rules_json TEXT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', error_code TEXT,
  attempt_count INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT,
  UNIQUE(source, event_id)
@@ -316,7 +318,8 @@ CREATE INDEX IF NOT EXISTS hub_receipts_failed ON hub_receipts(status)
  WHERE status = 'failed';
 CREATE TABLE IF NOT EXISTS hub_verified_arrivals (
  source TEXT PRIMARY KEY, transport TEXT NOT NULL,
- event_at TEXT NOT NULL, received_at TEXT NOT NULL
+ event_at TEXT NOT NULL, received_at TEXT NOT NULL,
+ receipt_identity TEXT NOT NULL REFERENCES hub_receipts(identity)
 );
 CREATE TABLE IF NOT EXISTS hub_decisions (
  identity TEXT NOT NULL REFERENCES hub_receipts(identity), rule_id TEXT NOT NULL,
@@ -369,12 +372,21 @@ class Hub:
         for name, declaration in [
             ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
             ("last_attempt_at", "TEXT"),
+            ("received_transport", "TEXT"),
         ]:
             if name not in columns:
                 # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- local SQLite migration: column name and declaration come from the fixed list just above
                 self.conn.execute(
                     f"ALTER TABLE hub_receipts ADD COLUMN {name} {declaration}"
                 )
+        arrival_columns = {
+            row[1]
+            for row in self.conn.execute("PRAGMA table_info(hub_verified_arrivals)")
+        }
+        if "receipt_identity" not in arrival_columns:
+            self.conn.execute(
+                "ALTER TABLE hub_verified_arrivals ADD COLUMN receipt_identity TEXT REFERENCES hub_receipts(identity)"
+            )
         self.conn.commit()
         # Sources, intakes and intake events live in the Intake cell, not in the hub's local SQLite.
         self.intake_store = (
@@ -484,8 +496,8 @@ class Hub:
                 with self.conn:
                     self.conn.execute(
                         """INSERT INTO hub_receipts
-                        (identity,source,event_id,canonical_sha256,raw_key,received_at,rules_json)
-                        VALUES(?,?,?,?,?,?,?)""",
+                        (identity,source,event_id,canonical_sha256,raw_key,received_at,received_transport,rules_json)
+                        VALUES(?,?,?,?,?,?,?,?)""",
                         (
                             identity,
                             source,
@@ -493,6 +505,7 @@ class Hub:
                             checksum,
                             raw_key,
                             utc_now(),
+                            transport,
                             canonical_json(cfg["rules"]),
                         ),
                     )
@@ -671,7 +684,10 @@ class Hub:
     def record_verified_arrival(
         self, receipt: sqlite3.Row, event: dict[str, Any], transport: str
     ) -> None:
-        if receipt["source"] in DEMO_SOURCES:
+        if (
+            receipt["source"] in DEMO_SOURCES
+            or receipt["received_transport"] != transport
+        ):
             return
         received_at = timestamp(receipt["received_at"])
         occurred_at = timestamp(event["occurred_at"])
@@ -680,12 +696,21 @@ class Hub:
         # A small source clock lead must not extend freshness past the original receipt time.
         event_at = min(occurred_at, received_at)
         self.conn.execute(
-            """INSERT INTO hub_verified_arrivals (source, transport, event_at, received_at) VALUES (?, ?, ?, ?)
+            """INSERT INTO hub_verified_arrivals
+                   (source, transport, event_at, received_at, receipt_identity) VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(source) DO UPDATE SET transport=excluded.transport,
-                   event_at=excluded.event_at, received_at=excluded.received_at
-               WHERE hub_verified_arrivals.transport != excluded.transport
+                   event_at=excluded.event_at, received_at=excluded.received_at,
+                   receipt_identity=excluded.receipt_identity
+               WHERE hub_verified_arrivals.receipt_identity IS NULL
+                   OR hub_verified_arrivals.transport != excluded.transport
                    OR hub_verified_arrivals.event_at < excluded.event_at""",
-            (receipt["source"], transport, utc_text(event_at), utc_text(received_at)),
+            (
+                receipt["source"],
+                transport,
+                utc_text(event_at),
+                utc_text(received_at),
+                receipt["identity"],
+            ),
         )
 
     def evaluate(

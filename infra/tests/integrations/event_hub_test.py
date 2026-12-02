@@ -208,6 +208,69 @@ class HubTests(unittest.TestCase):
             database.unlink()
             self.hub = self.new_hub()
 
+    def test_retry_after_a_transport_change_cannot_count_as_a_new_transport_arrival(
+        self,
+    ):
+        policy = {
+            "enabled": True,
+            "transport": "http",
+            "event_types": ["temperature.reading"],
+            "freshness_max_age_seconds": 60,
+        }
+        self.change(lambda c: c["sources"].update({"fixture-producer": policy}))
+        original = e.canonical_json(self.event(source="fixture-producer")).encode()
+        with (
+            patch.object(e, "utc_now", return_value=self.now.isoformat()),
+            patch.object(e, "ingest_payload", side_effect=StorageError("synthetic")),
+        ):
+            assert (
+                self.hub.receive(original, "fixture-producer", "http")["status"]
+                == "failed"
+            )
+
+        self.change(lambda c: c["sources"]["fixture-producer"].update(transport="mqtt"))
+        with patch.object(e, "utc_now", return_value=self.now.isoformat()):
+            assert self.hub.retry()[0]["status"] == "complete"
+            assert e.freshness_report(self.runtime, now=self.now)["status"] == "empty"
+            assert (
+                self.send(self.event(event_id="mqtt-first", source="fixture-producer"))[
+                    "status"
+                ]
+                == "complete"
+            )
+        assert e.freshness_report(self.runtime, now=self.now)["status"] == "ok"
+
+    def test_legacy_receipt_keeps_completed_data_but_cannot_prove_its_transport(self):
+        self.change(
+            lambda c: c["sources"].update(
+                {
+                    "fixture-producer": {
+                        "enabled": True,
+                        "transport": "mqtt",
+                        "event_types": ["temperature.reading"],
+                        "freshness_max_age_seconds": 60,
+                    }
+                }
+            )
+        )
+        with (
+            patch.object(e, "utc_now", return_value=self.now.isoformat()),
+            patch.object(e, "ingest_payload", side_effect=StorageError("synthetic")),
+        ):
+            assert (
+                self.send(self.event(source="fixture-producer"))["status"] == "failed"
+            )
+        with self.hub.conn:
+            self.hub.conn.execute("DROP TABLE hub_verified_arrivals")
+            self.hub.conn.execute(
+                "ALTER TABLE hub_receipts DROP COLUMN received_transport"
+            )
+        self.hub.close()
+        self.hub = self.new_hub()
+        with patch.object(e, "utc_now", return_value=self.now.isoformat()):
+            assert self.hub.retry()[0]["status"] == "complete"
+        assert e.freshness_report(self.runtime, now=self.now)["status"] == "empty"
+
     def test_duplicate_whitespace_and_conflicting_identity(self):
         obj = self.event()
         assert self.send(obj)["status"] == "complete"
