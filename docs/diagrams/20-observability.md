@@ -8,10 +8,11 @@ flowchart LR
         MW["MQTT on_message exception"] --> CAP
         SNAP["Hub.snapshot: counts by status, last 50 events, notifications, rejections by code"]
         HEALTH["GET /health: MQTT ready and no last_error and snapshot healthy"]
+        READY["GET /ready: MQTT state, local intake config and failed receipts"]
         OUT["stdout: starting JSON line, stderr: sentry enabled line"]
     end
     CAP -- "only if SENTRY_DSN" --> SEN["Sentry: errors, scrubbed, tag service"]
-    HEALTH --> DHC["Docker healthcheck every 15 s, 3 retries"]
+    READY --> DHC["Docker healthcheck every 15 s, 3 retries"]
     DHC --> PS["docker compose ps: health status"]
     SNAP --> API["GET /api/status"]
     API --> UI["operator page: MQTT connected, complete, failed counts"]
@@ -23,7 +24,8 @@ flowchart LR
 | Signal | Source | Who watches |
 |---|---|---|
 | Receipt counts (`complete`, `failed`), rejection counts by code | `/api/status` (`Hub.snapshot`) | operator page (manual) |
-| Health `healthy` / `degraded` | `/health`, Docker healthcheck | `docker compose ps` (manual) |
+| Readiness `ready` / `not_ready` | `/ready`, Docker healthcheck | `docker compose ps` (manual) |
+| Historical health `healthy` / `degraded` | `/health` | operator diagnostics (manual) |
 | Unexpected exceptions | Sentry (opt-in), `environment` = `SENTRY_ENVIRONMENT` default `production` | unknown — see open questions |
 | Broker errors / warnings | Mosquitto stdout | `docker logs` |
 | HTTP access log | **disabled** (`log_message` is a no-op) | — |

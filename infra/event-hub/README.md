@@ -70,6 +70,9 @@ Compose เปิดเฉพาะ `127.0.0.1:8112` (หน้าเว็บ/A
 container worker ใช้ UID/GID 1000 โดยค่าเริ่มต้น หากเครื่องใช้ UID/GID อื่น
 ตั้ง `EVENT_HUB_UID`/`EVENT_HUB_GID` ให้ตรงกับเจ้าของ `.runtime` ก่อนเริ่ม
 
+Docker ตรวจ `/ready` ทุก 15 วินาทีจากสถานะ MQTT, config และรายการรับงานที่ล้มเหลวใน SQLite
+ใช้ `/health` หรือหน้า operator เพื่อตรวจปัญหาอ่านประวัติจาก Bronze
+
 ```bash
 # ตรวจ runtime และ retry ผ่านหน้าจอเมื่อ container กำลังรัน
 docker compose -f infra/event-hub/compose.yml ps
