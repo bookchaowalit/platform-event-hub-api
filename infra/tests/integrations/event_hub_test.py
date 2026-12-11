@@ -3,6 +3,7 @@
 
 import json
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -10,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta, UTC
 from http.server import HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -83,6 +85,191 @@ class HubTests(unittest.TestCase):
         e.intake.verify_manifest(row, self.hub.lake_uri)
         assert self.hub.store.get_bytes(row["lake_raw_object_key"]) == raw
         assert self.count("hub_notifications") == 1
+
+    def test_freshness_command_is_read_only_when_runtime_is_absent(self):
+        absent = self.runtime / "absent"
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "infra/scripts/services/event_hub_freshness.py"),
+                "--runtime",
+                str(absent),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["reason"] == "runtime_missing"
+        assert not absent.exists()
+
+    def test_freshness_follows_verified_measurements_without_moving_on_replay(self):
+        cfg = {
+            "enabled": True,
+            "transport": "mqtt",
+            "event_types": ["temperature.reading"],
+            "freshness_max_age_seconds": 60,
+        }
+        self.change(lambda c: c["sources"].update({"fixture-producer": cfg}))
+        current = self.event(source="fixture-producer")
+        with patch.object(e, "utc_now", return_value=self.now.isoformat()):
+            assert self.send(self.event())["status"] == "complete"  # demo
+            assert e.freshness_report(self.runtime, now=self.now)["status"] == "empty"
+            assert self.send(current)["status"] == "complete"
+
+        later = self.now + timedelta(minutes=2)
+        with patch.object(e, "utc_now", return_value=later.isoformat()):
+            assert self.send(current)["status"] == "duplicate"
+            assert (
+                self.send(
+                    self.event(
+                        event_id="delayed", seconds=-600, source="fixture-producer"
+                    )
+                )["status"]
+                == "complete"
+            )
+            assert (
+                self.send(
+                    self.event(
+                        event_id="future", seconds=3600, source="fixture-producer"
+                    )
+                )["status"]
+                == "complete"
+            )
+
+        self.hub.close()
+        self.hub = self.new_hub()
+        on_time = e.freshness_report(self.runtime, now=self.now + timedelta(seconds=60))
+        assert on_time["status"] == "ok"
+        report = e.freshness_report(self.runtime, now=later)
+        assert report["counts"] == {"fresh": 0, "stale": 1, "empty": 0}
+        assert report["status"] == "stale"
+        assert e.timestamp(report["latest_verified_received_at"]) == self.now
+        assert e.timestamp(report["latest_verified_event_at"]) == self.now
+        assert "fixture-producer" not in json.dumps(report)
+
+    def test_freshness_only_records_completed_evidence_and_retries_keep_original_time(
+        self,
+    ):
+        cfg = {
+            "enabled": True,
+            "transport": "mqtt",
+            "event_types": ["temperature.reading"],
+            "freshness_max_age_seconds": 60,
+        }
+        self.change(
+            lambda c: c["sources"].update({"fixture-one": cfg, "fixture-two": cfg})
+        )
+        with (
+            patch.object(e, "utc_now", return_value=self.now.isoformat()),
+            patch.object(self.hub, "evaluate", side_effect=RuntimeError("synthetic")),
+        ):
+            assert self.send(self.event(source="fixture-one"))["status"] == "failed"
+        assert e.freshness_report(self.runtime, now=self.now)["counts"]["empty"] == 2
+        later = self.now + timedelta(minutes=2)
+        with patch.object(e, "utc_now", return_value=later.isoformat()):
+            assert self.hub.retry()[0]["status"] == "complete"
+            assert (
+                self.send(self.event(seconds=120, source="fixture-two"))["status"]
+                == "complete"
+            )
+        report = e.freshness_report(self.runtime, now=later)
+        assert report["status"] == "stale"
+        assert report["counts"] == {"fresh": 1, "stale": 1, "empty": 0}
+        self.change(lambda c: c["sources"]["fixture-one"].update(enabled=False))
+        assert e.freshness_report(self.runtime, now=later)["status"] == "ok"
+
+    def test_freshness_recognizes_legacy_database_without_writing(self):
+        self.change(
+            lambda c: c["sources"].update(
+                {
+                    "fixture-producer": {
+                        "enabled": True,
+                        "transport": "mqtt",
+                        "event_types": ["temperature.reading"],
+                        "freshness_max_age_seconds": 60,
+                    }
+                }
+            )
+        )
+        self.hub.close()
+        database = self.runtime / "hub.db"
+        database.unlink()
+        with sqlite3.connect(database) as legacy:
+            legacy.execute("CREATE TABLE hub_receipts (identity TEXT PRIMARY KEY)")
+        before = database.read_bytes()
+        try:
+            report = e.freshness_report(self.runtime, now=self.now)
+            assert report["status"] == "pending"
+            assert report["reason"] == "projection_unavailable"
+            assert database.read_bytes() == before
+        finally:
+            database.unlink()
+            self.hub = self.new_hub()
+
+    def test_retry_after_a_transport_change_cannot_count_as_a_new_transport_arrival(
+        self,
+    ):
+        policy = {
+            "enabled": True,
+            "transport": "http",
+            "event_types": ["temperature.reading"],
+            "freshness_max_age_seconds": 60,
+        }
+        self.change(lambda c: c["sources"].update({"fixture-producer": policy}))
+        original = e.canonical_json(self.event(source="fixture-producer")).encode()
+        with (
+            patch.object(e, "utc_now", return_value=self.now.isoformat()),
+            patch.object(e, "ingest_payload", side_effect=StorageError("synthetic")),
+        ):
+            assert (
+                self.hub.receive(original, "fixture-producer", "http")["status"]
+                == "failed"
+            )
+
+        self.change(lambda c: c["sources"]["fixture-producer"].update(transport="mqtt"))
+        with patch.object(e, "utc_now", return_value=self.now.isoformat()):
+            assert self.hub.retry()[0]["status"] == "complete"
+            assert e.freshness_report(self.runtime, now=self.now)["status"] == "empty"
+            assert (
+                self.send(self.event(event_id="mqtt-first", source="fixture-producer"))[
+                    "status"
+                ]
+                == "complete"
+            )
+        assert e.freshness_report(self.runtime, now=self.now)["status"] == "ok"
+
+    def test_legacy_receipt_keeps_completed_data_but_cannot_prove_its_transport(self):
+        self.change(
+            lambda c: c["sources"].update(
+                {
+                    "fixture-producer": {
+                        "enabled": True,
+                        "transport": "mqtt",
+                        "event_types": ["temperature.reading"],
+                        "freshness_max_age_seconds": 60,
+                    }
+                }
+            )
+        )
+        with (
+            patch.object(e, "utc_now", return_value=self.now.isoformat()),
+            patch.object(e, "ingest_payload", side_effect=StorageError("synthetic")),
+        ):
+            assert (
+                self.send(self.event(source="fixture-producer"))["status"] == "failed"
+            )
+        with self.hub.conn:
+            self.hub.conn.execute("DROP TABLE hub_verified_arrivals")
+            self.hub.conn.execute(
+                "ALTER TABLE hub_receipts DROP COLUMN received_transport"
+            )
+        self.hub.close()
+        self.hub = self.new_hub()
+        with patch.object(e, "utc_now", return_value=self.now.isoformat()):
+            assert self.hub.retry()[0]["status"] == "complete"
+        assert e.freshness_report(self.runtime, now=self.now)["status"] == "empty"
 
     def test_duplicate_whitespace_and_conflicting_identity(self):
         obj = self.event()
@@ -349,6 +536,51 @@ class HubTests(unittest.TestCase):
         assert acl.count("topic write") == 3
         assert "topic write se/events/first-device" in acl
         assert "topic write se/events/second-device" in acl
+
+    def test_readiness_checks_transport_and_failed_receipts_without_reading_history(
+        self,
+    ):
+        assert self.send(self.event(event_id="history"))["status"] == "complete"
+        mqtt = SimpleNamespace(ready=threading.Event(), last_error=None)
+        values = {"operator": "fixture-operator", "http": {}}
+        server = HTTPServer(
+            ("127.0.0.1", 0), transport.handler_for(self.hub, values, mqtt)
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def check(path):
+            try:
+                response = urlopen(
+                    f"http://127.0.0.1:{server.server_port}{path}", timeout=5
+                )
+            except HTTPError as exc:
+                response = exc
+            with response:
+                return response.status, json.load(response)
+
+        try:
+            assert check("/ready") == (503, {"status": "not_ready"})
+            mqtt.ready.set()
+            with patch.object(
+                self.hub.store, "get_bytes", side_effect=StorageError()
+            ) as read:
+                assert check("/ready") == (200, {"status": "ready"})
+                read.assert_not_called()
+                assert check("/health") == (503, {"status": "degraded"})
+                read.assert_called_once()
+            mqtt.last_error = "fixture broker error"
+            assert check("/ready") == (503, {"status": "not_ready"})
+            mqtt.last_error = None
+            with patch.object(e, "ingest_payload", side_effect=StorageError()):
+                assert self.send(self.event(event_id="retry"))["status"] == "failed"
+            assert check("/ready") == (503, {"status": "not_ready"})
+            assert self.hub.retry()[0]["status"] == "complete"
+            assert check("/ready") == (200, {"status": "ready"})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def test_http_auth_origin_validation_and_config(self):
         values = {"operator": "fixture-operator", "http": {"app-demo": "fixture-app"}}

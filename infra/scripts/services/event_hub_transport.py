@@ -457,11 +457,17 @@ def handler_for(
                 self.end_headers()
                 self.wfile.write(raw)
                 return None
-            if self.path == "/health":
-                healthy = mqtt_worker is None or (
+            if self.path in ("/health", "/ready"):
+                transport_ready = mqtt_worker is None or (
                     mqtt_worker.ready.is_set() and not mqtt_worker.last_error
                 )
-                healthy = healthy and hub.snapshot()["status"] == "healthy"
+                if self.path == "/ready":
+                    ready = transport_ready and hub.ingestion_ready()
+                    return self.respond(
+                        200 if ready else 503,
+                        {"status": "ready" if ready else "not_ready"},
+                    )
+                healthy = transport_ready and hub.snapshot()["status"] == "healthy"
                 return self.respond(
                     200 if healthy else 503,
                     {"status": "healthy" if healthy else "degraded"},

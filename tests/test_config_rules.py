@@ -68,6 +68,24 @@ def test_a_source_id_must_be_a_safe_identifier(tmp_path):
     )
 
 
+@pytest.mark.parametrize("value", [True, 0, -1, 1.5, "60", None])
+def test_freshness_policy_needs_positive_whole_seconds(tmp_path, value):
+    def edit(c):
+        c["sources"]["fixture-producer"] = {
+            **c["sources"]["sensor-demo"],
+            "freshness_max_age_seconds": value,
+        }
+
+    assert code(tmp_path, edit) == "invalid_source_freshness_window"
+
+
+def test_demo_cannot_be_enrolled_as_freshness_evidence(tmp_path):
+    def edit(c):
+        c["sources"]["sensor-demo"]["freshness_max_age_seconds"] = 60
+
+    assert code(tmp_path, edit) == "invalid_source_freshness_window"
+
+
 @pytest.mark.parametrize(
     "event_types", [[], [f"t{i}" for i in range(21)], ["Bad Type"]]
 )

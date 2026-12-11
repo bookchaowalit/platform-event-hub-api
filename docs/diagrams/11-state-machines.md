@@ -90,4 +90,4 @@ stateDiagram-v2
     ready --> [*]: close
 ```
 
-Sources: `infra/scripts/services/event_hub_transport.py` (`MQTTWorker`). `/health` = 503 เมื่อไม่ `ready` หรือมี `last_error`.
+Sources: `infra/scripts/services/event_hub_transport.py` (`MQTTWorker`). ทั้ง `/ready` และ `/health` ตอบ 503 เมื่อ worker ยังไม่พร้อมหรือมี `last_error`.

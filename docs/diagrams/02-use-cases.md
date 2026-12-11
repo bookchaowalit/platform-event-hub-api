@@ -1,7 +1,7 @@
 # 02 — Use cases
 
 Actors คือ auth level จริงในโค้ด: operator secret (`values["operator"]`), MQTT username/password ต่อ source,
-HTTP bearer token ต่อ source, และ caller ที่ไม่ต้อง auth (`/health`, จำกัดด้วย local `Host`/`Origin`).
+HTTP bearer token ต่อ source, และ caller ที่ไม่ต้อง auth สำหรับ `/ready` และ `/health` ภายใต้ local `Host` และ `Origin`.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ flowchart LR
         UC4["Retry failed receipts"]
         UC5["Publish reading over MQTT"]
         UC6["Post reading over HTTP"]
-        UC7["Check health: GET /health"]
+        UC7["Check readiness: GET /ready"]
         UC8["setup runtime secrets and ACL"]
         UC9["onboard a device identity"]
         UC10["simulate or demo an event"]
