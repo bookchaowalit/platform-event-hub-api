@@ -15,11 +15,11 @@ loopback only) answers like a signed-in hub:
 The page swallows a failed first `/api/status`, so the check could pass on a page that
 does not show what the route is for. To stop that, both pages get one more script (PROBE;
 no markup or style of its own) that waits until the route's view is on screen: on `/` the
-dashboard (its status line, the refresh, retry and save buttons, every input and button,
-as many controls and table rows as the data calls for, one row being an event id only in
-status.json) and not the sign-in form; on `/signed-out` the sign-in form with every input
-and button, and not the dashboard, once the 401 `/api/status` has answered and the page
-has had time to act on it. "On screen" means not hidden, transparent or invisible, with a
+dashboard, every element of it including each table cell, with as many controls and table
+rows as the data calls for, one row being an event id only in status.json, and not the
+sign-in form; on `/signed-out` every element of the sign-in form, and not the
+dashboard, once the 401 `/api/status` has answered and the page has had time to act on
+it. "On screen" means not hidden, transparent or invisible, with a
 size left after any scroll container clips it, and on top at its centre whatever its
 pointer-events (so clip-path or a covering element fails too). It scrolls only what a user
 can scroll (overflow auto or scroll, and the page), by setting scroll positions rather
@@ -66,6 +66,7 @@ ADMIN_CSP = (
 )
 PROBE = b"""<script>(()=>{
 const id=x=>document.getElementById(x),q=s=>document.querySelector(s),saved=new Map();
+const whole=x=>x?[x,...x.querySelectorAll('*')]:[null];
 const keep=a=>{if(!saved.has(a))saved.set(a,[a.scrollLeft,a.scrollTop]);};
 const seen=e=>{if(!e||!e.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
 const mid=x=>{const r=x.getBoundingClientRect();return[(r.left+r.right)/2,(r.top+r.bottom)/2];};
@@ -79,8 +80,7 @@ if(c.overflowX!=='visible'||c.overflowY!=='visible'){const b=a.getBoundingClient
 left=Math.max(left,b.left);top=Math.max(top,b.top);right=Math.min(right,b.right);bottom=Math.min(bottom,b.bottom);}}
 left=Math.max(left,0);top=Math.max(top,0);right=Math.min(right,innerWidth);bottom=Math.min(bottom,innerHeight);
 if(right-left<1||bottom-top<1)return false;
-const all=document.createElement('style');all.textContent='*,*::before,*::after{pointer-events:auto!important}';
-document.head.append(all);const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);all.remove();
+const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
 return !!hit&&(hit===e||e.contains(hit));};
 const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find(td=>td.textContent==='sensor-demo-0005');
 const controls=[...document.querySelectorAll('#app input,#app button')];
@@ -91,10 +91,11 @@ const rows=t=>document.querySelectorAll('#'+t+' tbody tr').length;
 if(controls.length!==Object.keys(state.sources).length+3*state.rules.length+3
 ||rows('notices')!==state.notifications.length||rows('events')!==state.events.length
 ||rows('rejections')!==state.rejections.length)return false;
-return !seen(id('login'))&&[id('app'),id('health'),id('refresh'),id('retry'),id('save'),...controls,
-row,q('#notices td'),q('#rejections td')].every(seen);};
-const signIn=()=>!seen(id('app'))&&[id('login'),id('loginForm'),id('token'),q('#loginForm button'),
-...document.querySelectorAll('#login input,#login button')].every(seen);
+// Every element of the dashboard, each table cell included, must be on screen.
+return !seen(id('login'))&&[...whole(id('app')),id('health'),id('refresh'),id('retry'),id('save'),
+row].every(seen);};
+const signIn=()=>!seen(id('app'))&&[...whole(id('login')),id('loginForm'),id('token'),
+q('#loginForm button')].every(seen);
 // Signed out, the sign-in form is in the HTML from the start: wait until the page's first
 // /api/status has answered (401) and a moment more for the page to act on it, so a page
 // that would show the dashboard anyway is caught.
@@ -104,7 +105,9 @@ return settled>0&&performance.now()-settled>=300;};
 const ready=location.pathname==='/signed-out'?()=>answered()&&signIn():dashboard;
 const img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();
 img.src='/preview/wait';document.body.append(img);
-(function look(){const ok=ready();saved.forEach(([x,y],a)=>{a.scrollLeft=x;a.scrollTop=y;});saved.clear();
+(function look(){const all=document.createElement('style');
+all.textContent='*,*::before,*::after{pointer-events:auto!important}';document.head.append(all);
+const ok=ready();all.remove();saved.forEach(([x,y],a)=>{a.scrollLeft=x;a.scrollTop=y;});saved.clear();
 if(ok){fetch('/preview/shown');return}setTimeout(look,100)})();
 })()</script>"""
 
