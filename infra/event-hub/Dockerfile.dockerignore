@@ -3,6 +3,8 @@
 !event-hub/requirements.lock
 !event-hub/config.json
 !event-hub/index.html
+!event-hub/fonts/
+!event-hub/fonts/NotoSansThai-Variable.woff2
 !scripts/
 !scripts/data_lake/
 !scripts/data_lake/*.py

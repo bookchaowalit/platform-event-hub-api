@@ -27,5 +27,10 @@ jobs:
       # Ratchet: measured 72.25% on 2026-10-22 (threshold = measured - 2); raise it as tests grow.
       coverage-threshold: "70"
 
+  # ADR-0007 design floor (12 rules, 5 widths) on the local admin page, served as static files
+  # from infra/event-hub (index.html and its self-hosted Noto Sans Thai).
+  design-floor:
+    uses: bookchaowalit/platform-ci-workflows/.github/workflows/design-floor.yml@44f839d54c30b968234e0b030a9da414662d3dbe # v1.7.0
+
   security:
     uses: bookchaowalit/platform-ci-workflows/.github/workflows/security.yml@493a7f5c322219e61245cf17f1fa34de2c35a22b # v1.6.6
