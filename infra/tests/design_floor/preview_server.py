@@ -16,14 +16,15 @@ The page swallows a failed first `/api/status`, so the check could pass on a pag
 does not show what the route is for. To stop that, both pages get one more script (PROBE;
 no markup or style of its own) that waits until the route's view is on screen: on `/` the
 dashboard (its status line, the refresh, retry and save buttons, every input and button,
-as many controls and table rows as the data calls for, and a row of each table, one of them an event id only in status.json) and not the sign-in
-form; on `/signed-out` the sign-in form with every input and button, and not the
-dashboard. "On screen" means not hidden, transparent or invisible, with a size left after
-any scroll container clips it, and on top at its centre whatever its pointer-events (so
-clip-path or a covering element fails too). It scrolls only what a user can scroll
-(overflow auto or scroll, and the page), by setting scroll positions rather than with
-scrollIntoView (which moves the browser's Tab starting point), and puts them back. Then it
-asks `/preview/shown`.
+as many controls and table rows as the data calls for, one row being an event id only in
+status.json) and not the sign-in form; on `/signed-out` the sign-in form with every input
+and button, and not the dashboard, once the 401 `/api/status` has answered and the page
+has had time to act on it. "On screen" means not hidden, transparent or invisible, with a
+size left after any scroll container clips it, and on top at its centre whatever its
+pointer-events (so clip-path or a covering element fails too). It scrolls only what a user
+can scroll (overflow auto or scroll, and the page), by setting scroll positions rather
+than with scrollIntoView (which moves the browser's Tab starting point), and puts them
+back. Then it asks `/preview/shown`.
 
 The checker measures once the page's load event has fired, so PROBE holds that event with
 a hidden image, `/preview/wait`, that answers only once the view was reported. If it never
@@ -94,7 +95,13 @@ return !seen(id('login'))&&[id('app'),id('health'),id('refresh'),id('retry'),id(
 row,q('#notices td'),q('#rejections td')].every(seen);};
 const signIn=()=>!seen(id('app'))&&[id('login'),id('loginForm'),id('token'),q('#loginForm button'),
 ...document.querySelectorAll('#login input,#login button')].every(seen);
-const ready=location.pathname==='/signed-out'?signIn:dashboard;
+// Signed out, the sign-in form is in the HTML from the start: wait until the page's first
+// /api/status has answered (401) and a moment more for the page to act on it, so a page
+// that would show the dashboard anyway is caught.
+let settled=0;
+const answered=()=>{if(!settled&&performance.getEntriesByName(location.origin+'/api/status').some(e=>e.responseEnd>0))settled=performance.now();
+return settled>0&&performance.now()-settled>=300;};
+const ready=location.pathname==='/signed-out'?()=>answered()&&signIn():dashboard;
 const img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();
 img.src='/preview/wait';document.body.append(img);
 (function look(){const ok=ready();saved.forEach(([x,y],a)=>{a.scrollLeft=x;a.scrollTop=y;});saved.clear();
