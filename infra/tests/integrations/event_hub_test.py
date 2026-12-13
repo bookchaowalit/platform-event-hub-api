@@ -601,6 +601,68 @@ class HubTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_design_floor_preview_matches_the_hub(self):
+        # The design floor checks the admin page against preview_server.py and its sample
+        # data; keep both in the shape the real hub serves.
+        preview_dir = ROOT / "infra/tests/design_floor"
+        sys.path.insert(0, str(preview_dir))
+        try:
+            import preview_server as preview  # noqa: E402 - from the design floor folder
+        finally:
+            sys.path.remove(str(preview_dir))
+        assert preview.ADMIN_CSP == transport.ADMIN_CSP
+        assert preview.FONT_PATH == transport.FONT_PATH
+
+        self.send(self.event(38, "high"))
+        self.hub.receive(b"{", "sensor-demo", "mqtt")
+        real = self.hub.snapshot()
+        sample = preview.sample_status()
+        assert set(sample) == set(real) | {"mqtt_connected"}
+        assert sample["sources"] == real["sources"]
+        assert sample["rules"] == real["rules"]
+        for key in ("events", "notifications", "rejections"):
+            with self.subTest(key=key):
+                assert real[key]
+                assert sample[key]
+                assert {frozenset(r) for r in sample[key]} >= {
+                    frozenset(r) for r in real[key]
+                }
+                assert set().union(*sample[key]) == set().union(*real[key])
+
+        server = preview.ThreadingHTTPServer(("127.0.0.1", 0), preview.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        def status(referer):
+            try:
+                with urlopen(
+                    Request(base + "/api/status", headers={"Referer": referer}),
+                    timeout=5,
+                ) as res:
+                    return res.status, json.load(res)
+            except HTTPError as exc:
+                return exc.code, json.load(exc)
+
+        try:
+            for path in ("/", "/signed-out"):
+                with urlopen(base + path, timeout=5) as page:
+                    assert (
+                        page.headers["Content-Security-Policy"] == transport.ADMIN_CSP
+                    )
+                    assert (
+                        page.read()
+                        == (ROOT / "infra/event-hub/index.html").read_bytes()
+                    )
+            assert status(base + "/") == (200, sample)
+            assert status(base + "/signed-out")[0] == 401
+            with urlopen(base + transport.FONT_PATH, timeout=5) as font:
+                assert font.read(4) == b"wOF2"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
     def test_http_auth_origin_validation_and_config(self):
         values = {"operator": "fixture-operator", "http": {"app-demo": "fixture-app"}}
         server = HTTPServer(("127.0.0.1", 0), transport.handler_for(self.hub, values))

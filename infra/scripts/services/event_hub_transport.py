@@ -38,6 +38,10 @@ if TYPE_CHECKING:
 
 # The admin page loads Noto Sans Thai from here (design floor thai-font; the CSP allows only self).
 FONT_PATH = "/fonts/NotoSansThai-Variable.woff2"
+ADMIN_CSP = (
+    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
 
 
 def read_secrets(runtime: Path) -> dict[str, Any]:
@@ -453,10 +457,7 @@ def handler_for(
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
-                self.send_header(
-                    "Content-Security-Policy",
-                    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-                )
+                self.send_header("Content-Security-Policy", ADMIN_CSP)
                 self.end_headers()
                 self.wfile.write(raw)
                 return None

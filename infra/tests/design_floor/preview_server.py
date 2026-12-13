@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Serve the real admin page with sample hub data, for the design floor check (CI only).
+
+The admin page shows its dashboard only after an operator signs in and `/api/status`
+answers. The design floor checker cannot sign in, so this server (standard library only,
+loopback only) answers like a signed-in hub:
+
+- `/` serves `infra/event-hub/index.html` unchanged, with the hub's own CSP, and
+  `/api/status` answers with `status.json` (sample rows in the shape of `Hub.snapshot()`)
+  plus the sources and rules of the real `infra/event-hub/config.json`.
+- `/signed-out` serves the same page, and `/api/status` answers 401 to requests made from
+  it, so the sign-in form is checked too.
+
+Nothing here is used by the hub itself, and the hub's image does not contain it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+HERE = Path(__file__).resolve().parent
+EVENT_HUB = HERE.parents[1] / "event-hub"
+FONT_PATH = "/fonts/NotoSansThai-Variable.woff2"
+SIGNED_OUT = "/signed-out"
+# Same as event_hub_transport.ADMIN_CSP (a test keeps the two equal).
+ADMIN_CSP = (
+    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
+
+
+def sample_status() -> dict[str, Any]:
+    state: dict[str, Any] = json.loads((HERE / "status.json").read_text("utf-8"))
+    config = json.loads((EVENT_HUB / "config.json").read_text("utf-8"))
+    state["sources"] = config["sources"]
+    state["rules"] = config["rules"]
+    return state
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+    def send(
+        self, code: int, body: bytes, content_type: str, csp: bool = False
+    ) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if csp:
+            self.send_header("Content-Security-Policy", ADMIN_CSP)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, code: int, value: dict[str, Any]) -> None:
+        self.send(code, json.dumps(value).encode(), "application/json")
+
+    def do_GET(self) -> None:
+        path = urlsplit(self.path).path
+        if path in ("/", SIGNED_OUT):
+            page = (EVENT_HUB / "index.html").read_bytes()
+            return self.send(200, page, "text/html; charset=utf-8", csp=True)
+        if path == FONT_PATH:
+            font = (EVENT_HUB / "fonts/NotoSansThai-Variable.woff2").read_bytes()
+            return self.send(200, font, "font/woff2")
+        if path == "/api/status":
+            if urlsplit(self.headers.get("Referer", "")).path == SIGNED_OUT:
+                return self.json(401, {"code": "unauthorized"})
+            return self.json(200, sample_status())
+        return self.json(404, {"code": "not_found"})
+
+    def do_POST(self) -> None:
+        # Sign-in, retry and saving are not part of the preview.
+        self.json(403, {"code": "preview_only"})
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=4179)
+    args = parser.parse_args()
+    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
