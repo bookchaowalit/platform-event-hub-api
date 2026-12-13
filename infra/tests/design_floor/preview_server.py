@@ -16,7 +16,7 @@ The page swallows a failed first `/api/status`, so the check could pass on a pag
 does not show what the route is for. To stop that, both pages get one more script (PROBE;
 no markup or style of its own) that waits until the route's view is on screen: on `/` the
 dashboard (its status line, the refresh, retry and save buttons, every input and button,
-and a row of each table, one of them an event id only in status.json) and not the sign-in
+as many controls and table rows as the data calls for, and a row of each table, one of them an event id only in status.json) and not the sign-in
 form; on `/signed-out` the sign-in form with every input and button, and not the
 dashboard. "On screen" means not hidden, transparent or invisible, with a size left after
 any scroll container clips it, and on top at its centre whatever its pointer-events (so
@@ -83,7 +83,14 @@ document.head.append(all);const hit=document.elementFromPoint((left+right)/2,(to
 return !!hit&&(hit===e||e.contains(hit));};
 const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find(td=>td.textContent==='sensor-demo-0005');
 const controls=[...document.querySelectorAll('#app input,#app button')];
-return !seen(id('login'))&&controls.length>=6&&[id('app'),id('health'),id('refresh'),id('retry'),id('save'),...controls,
+// The page's own state (a top-level let) says how many of each it should draw: a checkbox
+// per source, a checkbox and two number fields per rule, three buttons, a row per item.
+if(typeof state==='undefined'||!state)return false;
+const rows=t=>document.querySelectorAll('#'+t+' tbody tr').length;
+if(controls.length!==Object.keys(state.sources).length+3*state.rules.length+3
+||rows('notices')!==state.notifications.length||rows('events')!==state.events.length
+||rows('rejections')!==state.rejections.length)return false;
+return !seen(id('login'))&&[id('app'),id('health'),id('refresh'),id('retry'),id('save'),...controls,
 row,q('#notices td'),q('#rejections td')].every(seen);};
 const signIn=()=>!seen(id('app'))&&[id('login'),id('loginForm'),id('token'),q('#loginForm button'),
 ...document.querySelectorAll('#login input,#login button')].every(seen);
