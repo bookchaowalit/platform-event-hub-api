@@ -649,17 +649,26 @@ class HubTests(unittest.TestCase):
                 # What the checker does: each load of / shows the dashboard, then /signed-out.
                 for _width in range(2):
                     code, headers, body = get("/")
-                    assert (code, body) == (200, page_bytes)
+                    assert code == 200
+                    # The real page, plus only the probe script before </html>.
+                    assert body.count(preview.PROBE) == 1
+                    assert body.replace(preview.PROBE, b"") == page_bytes
                     assert headers["Content-Security-Policy"] == transport.ADMIN_CSP
                     code, _, body = get("/api/status", "/")
                     assert (code, json.loads(body)) == (200, sample)
+                    assert get(preview.SHOWN, "/")[0] == 200
                 for _width in range(2):
                     assert get("/signed-out")[::2] == (200, page_bytes)
                     assert get("/api/status", "/signed-out")[0] == 401
                 assert get(transport.FONT_PATH)[2][:4] == b"wOF2"
+            # The probe looks for an event id that is only in the sample data.
+            assert b"sensor-demo-0005" in preview.PROBE
+            assert any(r["event_id"] == "sensor-demo-0005" for r in sample["events"])
             with patch.object(preview.Handler, "dashboard", preview.Dashboard()):
-                # A load of / that never asked for its data (sign-in form shown) fails the check.
+                # A load of / that got its data but never showed the dashboard fails the check.
                 assert get("/")[0] == 200
+                assert get("/api/status", "/")[0] == 200
+                assert get(preview.SHOWN, "/signed-out")[0] == 404
                 assert get("/signed-out")[0] == 500
                 assert get("/health")[0] == 500
         finally:

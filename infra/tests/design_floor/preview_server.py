@@ -5,18 +5,20 @@ The admin page shows its dashboard only after an operator signs in and `/api/sta
 answers. The design floor checker cannot sign in, so this server (standard library only,
 loopback only) answers like a signed-in hub:
 
-- `/` serves `infra/event-hub/index.html` unchanged, with the hub's own CSP, and
-  `/api/status` answers with `status.json` (sample rows in the shape of `Hub.snapshot()`)
-  plus the sources and rules of the real `infra/event-hub/config.json`.
-- `/signed-out` serves the same page, and `/api/status` answers 401 to requests made from
-  it, so the sign-in form is checked too.
+- `/` serves `infra/event-hub/index.html` with the hub's own CSP, and `/api/status`
+  answers with `status.json` (sample rows in the shape of `Hub.snapshot()`) plus the
+  sources and rules of the real `infra/event-hub/config.json`.
+- `/signed-out` serves the page unchanged, and `/api/status` answers 401 to requests made
+  from it, so the sign-in form is checked too.
 - `/health` answers 200, for the checker to wait on without loading a page.
 
-The page swallows a failed first `/api/status`, and would then show the sign-in form on `/`
-too, so the check could pass without seeing the dashboard. To stop that, a page load of `/`
-must be followed by its `/api/status` request before the next page load; otherwise every
-later request answers 500 and the check fails. Keep `/signed-out` after `/` in
-design-floor.json, so the last `/` load is followed by one.
+The page swallows a failed first `/api/status` and then shows the sign-in form, so the
+check could pass on `/` without seeing the dashboard. To stop that, `/` gets one more
+script (PROBE, no markup or style) that waits until the dashboard is shown with the sample
+rows and the sign-in form is hidden, then asks `/preview/shown`. Every load of `/` must do
+that before the next page load; otherwise every later request answers 500 and the check
+fails. Keep `/signed-out` after `/` in design-floor.json, so the last `/` load is followed
+by one.
 
 Nothing here is used by the hub itself, and the hub's image does not contain it.
 """
@@ -35,10 +37,22 @@ HERE = Path(__file__).resolve().parent
 EVENT_HUB = HERE.parents[1] / "event-hub"
 FONT_PATH = "/fonts/NotoSansThai-Variable.woff2"
 SIGNED_OUT = "/signed-out"
+SHOWN = "/preview/shown"
 # Same as event_hub_transport.ADMIN_CSP (a test keeps the two equal).
 ADMIN_CSP = (
     "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
+# Reports that the dashboard is on screen: #app shown, #login hidden, the sample sources,
+# rule and an event row drawn (an event id that is only in status.json).
+PROBE = (
+    b"<script>(()=>{const end=Date.now()+15000,id=x=>document.getElementById(x);"
+    b"(function look(){const app=id('app'),login=id('login');"
+    b"if(app&&!app.hidden&&login&&login.hidden&&id('sources').children.length"
+    b"&&id('rules').children.length"
+    b"&&[...document.querySelectorAll('#events td')].some(td=>td.textContent==='sensor-demo-0005'))"
+    b"{fetch('" + SHOWN.encode() + b"');return}"
+    b"if(Date.now()<end)setTimeout(look,100)})()})()</script>"
 )
 
 
@@ -50,12 +64,19 @@ def sample_status() -> dict[str, Any]:
     return state
 
 
+def dashboard_page() -> bytes:
+    page = (EVENT_HUB / "index.html").read_bytes()
+    if page.count(b"</html>") != 1:
+        raise SystemExit("index.html must end with one </html>")
+    return page.replace(b"</html>", PROBE + b"</html>")
+
+
 class Dashboard:
-    """Whether every load of `/` went on to ask `/api/status` (the dashboard was shown)."""
+    """Whether every load of `/` went on to show the dashboard (PROBE asked SHOWN)."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.waiting = False  # `/` was served and its status request has not come yet
+        self.waiting = False  # `/` was served and has not reported the dashboard yet
         self.broken = False
 
     def page_load(self, path: str) -> None:
@@ -64,7 +85,7 @@ class Dashboard:
                 self.broken = True
             self.waiting = path == "/"
 
-    def status_served(self) -> None:
+    def shown(self) -> None:
         with self.lock:
             self.waiting = False
 
@@ -92,24 +113,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
+        referer = urlsplit(self.headers.get("Referer", "")).path
         if path in ("/", SIGNED_OUT):
             self.dashboard.page_load(path)
         if self.dashboard.broken:
-            message = "preview: a load of / never asked /api/status, so the dashboard was not shown"
+            message = "preview: a load of / did not show the dashboard"
             return self.send(500, message.encode(), "text/plain; charset=utf-8")
         if path == "/health":
             return self.json(200, {"status": "healthy"})
-        if path in ("/", SIGNED_OUT):
+        if path == "/":
+            return self.send(
+                200, dashboard_page(), "text/html; charset=utf-8", csp=True
+            )
+        if path == SIGNED_OUT:
             page = (EVENT_HUB / "index.html").read_bytes()
             return self.send(200, page, "text/html; charset=utf-8", csp=True)
         if path == FONT_PATH:
             font = (EVENT_HUB / "fonts/NotoSansThai-Variable.woff2").read_bytes()
             return self.send(200, font, "font/woff2")
         if path == "/api/status":
-            if urlsplit(self.headers.get("Referer", "")).path == SIGNED_OUT:
+            if referer == SIGNED_OUT:
                 return self.json(401, {"code": "unauthorized"})
-            self.dashboard.status_served()
             return self.json(200, sample_status())
+        if path == SHOWN and referer == "/":
+            self.dashboard.shown()
+            return self.json(200, {"status": "shown"})
         return self.json(404, {"code": "not_found"})
 
     def do_POST(self) -> None:
