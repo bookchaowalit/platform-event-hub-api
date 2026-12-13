@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from paho.mqtt.properties import Properties
     from paho.mqtt.reasoncodes import ReasonCode
 
+# The admin page loads Noto Sans Thai from here (design floor thai-font; the CSP allows only self).
+FONT_PATH = "/fonts/NotoSansThai-Variable.woff2"
+
 
 def read_secrets(runtime: Path) -> dict[str, Any]:
     path = runtime / "secrets.json"
@@ -454,6 +457,17 @@ def handler_for(
                     "Content-Security-Policy",
                     "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
                 )
+                self.end_headers()
+                self.wfile.write(raw)
+                return None
+            if self.path == FONT_PATH:
+                raw = (
+                    INFRA / "event-hub/fonts/NotoSansThai-Variable.woff2"
+                ).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "font/woff2")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
                 self.end_headers()
                 self.wfile.write(raw)
                 return None

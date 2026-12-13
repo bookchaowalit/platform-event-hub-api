@@ -582,6 +582,25 @@ class HubTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_admin_page_and_its_thai_font_are_served_locally(self):
+        values = {"operator": "fixture-operator", "http": {}}
+        server = HTTPServer(("127.0.0.1", 0), transport.handler_for(self.hub, values))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urlopen(base + "/", timeout=5) as page:
+                html = page.read().decode()
+                assert "default-src 'self'" in page.headers["Content-Security-Policy"]
+            assert transport.FONT_PATH in html
+            with urlopen(base + transport.FONT_PATH, timeout=5) as font:
+                assert font.headers["Content-Type"] == "font/woff2"
+                assert font.read(4) == b"wOF2"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
     def test_http_auth_origin_validation_and_config(self):
         values = {"operator": "fixture-operator", "http": {"app-demo": "fixture-app"}}
         server = HTTPServer(("127.0.0.1", 0), transport.handler_for(self.hub, values))

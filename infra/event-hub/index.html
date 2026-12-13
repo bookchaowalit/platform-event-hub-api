@@ -2,9 +2,13 @@
 <html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ศูนย์เชื่อมต่อ · Solo Empire</title>
 <style>
-body{font:16px system-ui,sans-serif;max-width:1050px;margin:40px auto;padding:0 24px;color:#20352d;background:#f6f8f5}h1{font-size:30px;margin-bottom:6px}h2{font-size:20px}p{line-height:1.7}section{background:white;border:1px solid #d5ddd5;border-radius:12px;padding:22px;margin:20px 0}input,button{font:inherit;padding:8px;border:1px solid #a3b5aa;border-radius:5px}button{cursor:pointer;background:#e1eee5}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:10px;border-bottom:1px solid #e4e9e4}input[type=number]{width:90px}.scroll{overflow:auto}.muted{color:#52685b}#message{min-height:24px}#login input{max-width:100%;width:330px}label{display:inline-block;margin:4px 8px 4px 0}
+@font-face{font-family:"Noto Sans Thai";src:url(/fonts/NotoSansThai-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+*,*::before,*::after{box-sizing:border-box}
+body{font:16px "Noto Sans Thai",system-ui,sans-serif;max-width:1050px;margin:40px auto;padding:0 24px;color:#20352d;background:#f6f8f5}h1{font-size:30px;margin-bottom:6px}h2{font-size:20px}p{line-height:1.7}section{background:white;border:1px solid #d5ddd5;border-radius:12px;padding:22px;margin:20px 0}input,button{font:inherit;padding:8px;border:1px solid #a3b5aa;border-radius:5px}button{cursor:pointer;background:#e1eee5}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:10px;border-bottom:1px solid #e4e9e4}input[type=number]{width:90px}.scroll{overflow:auto}.muted{color:#52685b}#message{min-height:24px}#login input{max-width:100%;width:330px}input{max-width:100%}.skip{position:absolute;left:8px;top:-48px;background:#20352d;color:white;padding:8px 12px;border-radius:5px}.skip:focus{top:8px}label{display:inline-block;max-width:100%;margin:4px 8px 4px 0}
 </style>
+<a class="skip" href="#content">ข้ามไปที่เนื้อหา</a>
 <h1>ศูนย์เชื่อมต่อ</h1><p class="muted">รับข้อมูลจากอุปกรณ์และแอป ตั้งเงื่อนไข และดูผลการทำงาน</p>
+<div id="content" tabindex="-1">
 <section id="login"><h2>เข้าสู่ระบบในเครื่อง</h2><p>ใช้รหัสผู้ดูแลที่เก็บไว้ในไฟล์ส่วนตัวของ pilot</p><form id="loginForm"><label>รหัสผู้ดูแล <input id="token" type="password" required autocomplete="off"></label><button>เข้าสู่ระบบ</button></form></section>
 <p id="message" role="status"></p>
 <main id="app" hidden>
@@ -15,6 +19,7 @@ body{font:16px system-ui,sans-serif;max-width:1050px;margin:40px auto;padding:0 
 <section><h2>เหตุการณ์ล่าสุด</h2><div id="events" class="scroll"></div></section>
 <section><h2>ข้อมูลที่ไม่ผ่านการตรวจสอบ</h2><div id="rejections" class="scroll"></div></section>
 </main>
+</div>
 <script>
 let state;
 const byId=id=>document.getElementById(id);
