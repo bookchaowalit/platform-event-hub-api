@@ -633,31 +633,35 @@ class HubTests(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
+        page_bytes = (ROOT / "infra/event-hub/index.html").read_bytes()
 
-        def status(referer):
+        def get(path, referer=""):
+            request = Request(base + path, headers={"Referer": base + referer})
             try:
-                with urlopen(
-                    Request(base + "/api/status", headers={"Referer": referer}),
-                    timeout=5,
-                ) as res:
-                    return res.status, json.load(res)
+                with urlopen(request, timeout=5) as res:
+                    return res.status, res.headers, res.read()
             except HTTPError as exc:
-                return exc.code, json.load(exc)
+                return exc.code, exc.headers, exc.read()
 
         try:
-            for path in ("/", "/signed-out"):
-                with urlopen(base + path, timeout=5) as page:
-                    assert (
-                        page.headers["Content-Security-Policy"] == transport.ADMIN_CSP
-                    )
-                    assert (
-                        page.read()
-                        == (ROOT / "infra/event-hub/index.html").read_bytes()
-                    )
-            assert status(base + "/") == (200, sample)
-            assert status(base + "/signed-out")[0] == 401
-            with urlopen(base + transport.FONT_PATH, timeout=5) as font:
-                assert font.read(4) == b"wOF2"
+            with patch.object(preview.Handler, "dashboard", preview.Dashboard()):
+                assert get("/health")[0] == 200
+                # What the checker does: each load of / shows the dashboard, then /signed-out.
+                for _width in range(2):
+                    code, headers, body = get("/")
+                    assert (code, body) == (200, page_bytes)
+                    assert headers["Content-Security-Policy"] == transport.ADMIN_CSP
+                    code, _, body = get("/api/status", "/")
+                    assert (code, json.loads(body)) == (200, sample)
+                for _width in range(2):
+                    assert get("/signed-out")[::2] == (200, page_bytes)
+                    assert get("/api/status", "/signed-out")[0] == 401
+                assert get(transport.FONT_PATH)[2][:4] == b"wOF2"
+            with patch.object(preview.Handler, "dashboard", preview.Dashboard()):
+                # A load of / that never asked for its data (sign-in form shown) fails the check.
+                assert get("/")[0] == 200
+                assert get("/signed-out")[0] == 500
+                assert get("/health")[0] == 500
         finally:
             server.shutdown()
             server.server_close()

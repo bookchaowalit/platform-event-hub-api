@@ -10,6 +10,13 @@ loopback only) answers like a signed-in hub:
   plus the sources and rules of the real `infra/event-hub/config.json`.
 - `/signed-out` serves the same page, and `/api/status` answers 401 to requests made from
   it, so the sign-in form is checked too.
+- `/health` answers 200, for the checker to wait on without loading a page.
+
+The page swallows a failed first `/api/status`, and would then show the sign-in form on `/`
+too, so the check could pass without seeing the dashboard. To stop that, a page load of `/`
+must be followed by its `/api/status` request before the next page load; otherwise every
+later request answers 500 and the check fails. Keep `/signed-out` after `/` in
+design-floor.json, so the last `/` load is followed by one.
 
 Nothing here is used by the hub itself, and the hub's image does not contain it.
 """
@@ -18,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -42,7 +50,28 @@ def sample_status() -> dict[str, Any]:
     return state
 
 
+class Dashboard:
+    """Whether every load of `/` went on to ask `/api/status` (the dashboard was shown)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.waiting = False  # `/` was served and its status request has not come yet
+        self.broken = False
+
+    def page_load(self, path: str) -> None:
+        with self.lock:
+            if self.waiting:
+                self.broken = True
+            self.waiting = path == "/"
+
+    def status_served(self) -> None:
+        with self.lock:
+            self.waiting = False
+
+
 class Handler(BaseHTTPRequestHandler):
+    dashboard = Dashboard()
+
     def log_message(self, *_args: Any) -> None:
         pass
 
@@ -64,6 +93,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
         if path in ("/", SIGNED_OUT):
+            self.dashboard.page_load(path)
+        if self.dashboard.broken:
+            message = "preview: a load of / never asked /api/status, so the dashboard was not shown"
+            return self.send(500, message.encode(), "text/plain; charset=utf-8")
+        if path == "/health":
+            return self.json(200, {"status": "healthy"})
+        if path in ("/", SIGNED_OUT):
             page = (EVENT_HUB / "index.html").read_bytes()
             return self.send(200, page, "text/html; charset=utf-8", csp=True)
         if path == FONT_PATH:
@@ -72,6 +108,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             if urlsplit(self.headers.get("Referer", "")).path == SIGNED_OUT:
                 return self.json(401, {"code": "unauthorized"})
+            self.dashboard.status_served()
             return self.json(200, sample_status())
         return self.json(404, {"code": "not_found"})
 
