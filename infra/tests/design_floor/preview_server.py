@@ -17,8 +17,11 @@ does not show what the route is for. To stop that, both pages get one more scrip
 no markup or style of its own) that waits until the route's view is on screen: on `/` the
 dashboard (its controls and a row of each table, one of them an event id only in
 status.json) and not the sign-in form; on `/signed-out` the sign-in form and not the
-dashboard. "On screen" means rendered with a size, not clipped away by a scroll container,
-and not hidden, transparent or invisible. Then it asks `/preview/shown`.
+dashboard. "On screen" means not hidden, transparent or invisible, with a size left after
+any scroll container clips it, and on top at its centre when scrolled to (so clip-path or a
+covering element fails too). It scrolls by setting scroll positions, not with
+scrollIntoView (which moves the browser's Tab starting point), and puts them all back. Then it asks
+`/preview/shown`.
 
 The checker measures once the page's load event has fired, so PROBE holds that event with
 a hidden image, `/preview/wait`, that answers only once the view was reported. If it never
@@ -59,21 +62,30 @@ ADMIN_CSP = (
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 PROBE = b"""<script>(()=>{
-const id=x=>document.getElementById(x),q=s=>document.querySelector(s);
+const id=x=>document.getElementById(x),q=s=>document.querySelector(s),saved=new Map();
+const keep=a=>{if(!saved.has(a))saved.set(a,[a.scrollLeft,a.scrollTop]);};
 const seen=e=>{if(!e||!e.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
+const mid=x=>{const r=x.getBoundingClientRect();return[(r.left+r.right)/2,(r.top+r.bottom)/2];};
+for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){const c=getComputedStyle(a);
+if(c.overflowX!=='visible'||c.overflowY!=='visible'){keep(a);const[ex,ey]=mid(e),[ax,ay]=mid(a);a.scrollLeft+=ex-ax;a.scrollTop+=ey-ay;}}
+keep(document.documentElement);{const[ex,ey]=mid(e);scrollBy(ex-innerWidth/2,ey-innerHeight/2);}
 const r=e.getBoundingClientRect();let left=r.left,top=r.top,right=r.right,bottom=r.bottom;
 for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){const c=getComputedStyle(a);
 if(c.overflowX!=='visible'||c.overflowY!=='visible'){const b=a.getBoundingClientRect();
 left=Math.max(left,b.left);top=Math.max(top,b.top);right=Math.min(right,b.right);bottom=Math.min(bottom,b.bottom);}}
-return right-left>=1&&bottom-top>=1;};
+left=Math.max(left,0);top=Math.max(top,0);right=Math.min(right,innerWidth);bottom=Math.min(bottom,innerHeight);
+if(right-left<1||bottom-top<1)return false;
+const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
+return !!hit&&(hit===e||e.contains(hit));};
 const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find(td=>td.textContent==='sensor-demo-0005');
-return !seen(id('login'))&&[id('app'),q('#sources input'),q('#rules input[type=number]'),id('save'),
-row,q('#notices td'),q('#rejections td')].every(seen);};
+return !seen(id('login'))&&[id('app'),id('health'),id('refresh'),id('retry'),q('#sources input'),
+q('#rules input[type=number]'),id('save'),row,q('#notices td'),q('#rejections td')].every(seen);};
 const signIn=()=>!seen(id('app'))&&[id('login'),id('token'),q('#loginForm button')].every(seen);
 const ready=location.pathname==='/signed-out'?signIn:dashboard;
 const img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();
 img.src='/preview/wait';document.body.append(img);
-(function look(){if(ready()){fetch('/preview/shown');return}setTimeout(look,100)})();
+(function look(){const ok=ready();saved.forEach(([x,y],a)=>{a.scrollLeft=x;a.scrollTop=y;});saved.clear();
+if(ok){fetch('/preview/shown');return}setTimeout(look,100)})();
 })()</script>"""
 
 
