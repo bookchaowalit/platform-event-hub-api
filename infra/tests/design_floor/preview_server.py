@@ -8,20 +8,23 @@ loopback only) answers like a signed-in hub:
 - `/` serves `infra/event-hub/index.html` with the hub's own CSP, and `/api/status`
   answers with `status.json` (sample rows in the shape of `Hub.snapshot()`) plus the
   sources and rules of the real `infra/event-hub/config.json`.
-- `/signed-out` serves the page unchanged, and `/api/status` answers 401 to requests made
-  from it, so the sign-in form is checked too.
+- `/signed-out` serves the same page, and `/api/status` answers 401 to requests made from
+  it, so the sign-in form is checked too.
 - `/health` answers 200, for the checker to wait on without loading a page.
 
-The page swallows a failed first `/api/status` and then shows the sign-in form, so the
-check could pass on `/` without seeing the dashboard. To stop that, `/` gets one more
-script (PROBE; no markup or style of its own) that waits until the dashboard is shown with the sample
-rows and the sign-in form is hidden, then asks `/preview/shown`. Every load of `/` must do
-that before the next page load; otherwise every later request answers 500 and the check
-fails. The checker measures once the page's load event has fired, so PROBE also holds that
-event: it adds a hidden image, `/preview/wait`, that answers only once the dashboard was
-reported (or after WAIT_SECONDS), so the dashboard is on screen before anything is
-measured. Keep `/signed-out` after `/` in design-floor.json, so the last `/` load is
-followed by one.
+The page swallows a failed first `/api/status`, so the check could pass on a page that
+does not show what the route is for. To stop that, both pages get one more script (PROBE;
+no markup or style of its own) that waits until the route's view is on screen: on `/` the
+dashboard (its controls and a row of each table, one of them an event id only in
+status.json) and not the sign-in form; on `/signed-out` the sign-in form and not the
+dashboard. "On screen" means rendered with a size, not clipped away by a scroll container,
+and not hidden, transparent or invisible. Then it asks `/preview/shown`.
+
+The checker measures once the page's load event has fired, so PROBE holds that event with
+a hidden image, `/preview/wait`, that answers only once the view was reported. If it never
+is, the image does not answer in time, the page never finishes loading and the checker
+stops with a navigation timeout. As a second guard, a page load that did not report its
+view makes every later request answer 500.
 
 Nothing here is used by the hub itself, and the hub's image does not contain it.
 """
@@ -40,9 +43,12 @@ HERE = Path(__file__).resolve().parent
 EVENT_HUB = HERE.parents[1] / "event-hub"
 FONT_PATH = "/fonts/NotoSansThai-Variable.woff2"
 SIGNED_OUT = "/signed-out"
+PAGES = ("/", SIGNED_OUT)
 SHOWN = "/preview/shown"
 WAIT = "/preview/wait"
-WAIT_SECONDS = 15
+# Longer than the checker's page load timeout (Playwright's 30 s), so a view that never
+# shows fails the load itself.
+WAIT_SECONDS = 60
 # A transparent 1x1 GIF for WAIT.
 PIXEL = bytes.fromhex(
     "47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"
@@ -52,23 +58,23 @@ ADMIN_CSP = (
     "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
-# Holds the load event with a hidden image (WAIT) and reports that the dashboard is drawn:
-# #app, a source and a rule control, and a row of each table rendered visible (not
-# display:none, visibility:hidden or opacity 0), one of them an event id that is only in
-# status.json, and #login not visible.
-PROBE = (
-    b"<script>(()=>{const end=Date.now()+15000,id=x=>document.getElementById(x),"
-    b"q=s=>document.querySelector(s),"
-    b"v=e=>!!e&&e.checkVisibility({opacityProperty:true,visibilityProperty:true}),"
-    b"img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();"
-    b"img.src='" + WAIT.encode() + b"';document.body.append(img);"
-    b"(function look(){const row=[...document.querySelectorAll('#events td')]"
-    b".find(td=>td.textContent==='sensor-demo-0005');"
-    b"if(!v(id('login'))&&[id('app'),q('#sources input'),q('#rules input[type=number]'),"
-    b"row,q('#notices td'),q('#rejections td')].every(v))"
-    b"{fetch('" + SHOWN.encode() + b"');return}"
-    b"if(Date.now()<end)setTimeout(look,100)})()})()</script>"
-)
+PROBE = b"""<script>(()=>{
+const id=x=>document.getElementById(x),q=s=>document.querySelector(s);
+const seen=e=>{if(!e||!e.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
+const r=e.getBoundingClientRect();let left=r.left,top=r.top,right=r.right,bottom=r.bottom;
+for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){const c=getComputedStyle(a);
+if(c.overflowX!=='visible'||c.overflowY!=='visible'){const b=a.getBoundingClientRect();
+left=Math.max(left,b.left);top=Math.max(top,b.top);right=Math.min(right,b.right);bottom=Math.min(bottom,b.bottom);}}
+return right-left>=1&&bottom-top>=1;};
+const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find(td=>td.textContent==='sensor-demo-0005');
+return !seen(id('login'))&&[id('app'),q('#sources input'),q('#rules input[type=number]'),id('save'),
+row,q('#notices td'),q('#rejections td')].every(seen);};
+const signIn=()=>!seen(id('app'))&&[id('login'),id('token'),q('#loginForm button')].every(seen);
+const ready=location.pathname==='/signed-out'?signIn:dashboard;
+const img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();
+img.src='/preview/wait';document.body.append(img);
+(function look(){if(ready()){fetch('/preview/shown');return}setTimeout(look,100)})();
+})()</script>"""
 
 
 def sample_status() -> dict[str, Any]:
@@ -79,39 +85,40 @@ def sample_status() -> dict[str, Any]:
     return state
 
 
-def dashboard_page() -> bytes:
+def probed_page() -> bytes:
     page = (EVENT_HUB / "index.html").read_bytes()
     if page.count(b"</html>") != 1:
         raise SystemExit("index.html must end with one </html>")
     return page.replace(b"</html>", PROBE + b"</html>")
 
 
-class Dashboard:
-    """Whether every load of `/` went on to show the dashboard (PROBE asked SHOWN)."""
+class Views:
+    """Whether every page load went on to show the view of its route (PROBE asked SHOWN)."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.waiting = False  # `/` was served and has not reported the dashboard yet
+        self.current = ""  # the page loaded last, until it reports its view
         self.broken = False
-        self.on_screen = (
-            threading.Event()
-        )  # the last load of `/` reported the dashboard
+        self.on_screen = threading.Event()  # the page loaded last reported its view
 
     def page_load(self, path: str) -> None:
         with self.lock:
-            if self.waiting:
+            if self.current:
                 self.broken = True
-            self.waiting = path == "/"
+            self.current = path
             self.on_screen.clear()
 
-    def shown(self) -> None:
+    def shown(self, path: str) -> bool:
         with self.lock:
-            self.waiting = False
+            if path != self.current:
+                return False
+            self.current = ""
             self.on_screen.set()
+            return True
 
 
 class Handler(BaseHTTPRequestHandler):
-    dashboard = Dashboard()
+    views = Views()
 
     def log_message(self, *_args: Any) -> None:
         pass
@@ -134,20 +141,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
         referer = urlsplit(self.headers.get("Referer", "")).path
-        if path in ("/", SIGNED_OUT):
-            self.dashboard.page_load(path)
-        if self.dashboard.broken:
-            message = "preview: a load of / did not show the dashboard"
+        if path in PAGES:
+            self.views.page_load(path)
+        if self.views.broken:
+            message = "preview: a page load did not show the view of its route"
             return self.send(500, message.encode(), "text/plain; charset=utf-8")
         if path == "/health":
             return self.json(200, {"status": "healthy"})
-        if path == "/":
-            return self.send(
-                200, dashboard_page(), "text/html; charset=utf-8", csp=True
-            )
-        if path == SIGNED_OUT:
-            page = (EVENT_HUB / "index.html").read_bytes()
-            return self.send(200, page, "text/html; charset=utf-8", csp=True)
+        if path in PAGES:
+            return self.send(200, probed_page(), "text/html; charset=utf-8", csp=True)
         if path == FONT_PATH:
             font = (EVENT_HUB / "fonts/NotoSansThai-Variable.woff2").read_bytes()
             return self.send(200, font, "font/woff2")
@@ -155,11 +157,11 @@ class Handler(BaseHTTPRequestHandler):
             if referer == SIGNED_OUT:
                 return self.json(401, {"code": "unauthorized"})
             return self.json(200, sample_status())
-        if path == WAIT and referer == "/":
-            self.dashboard.on_screen.wait(WAIT_SECONDS)
-            return self.send(200, PIXEL, "image/gif")
-        if path == SHOWN and referer == "/":
-            self.dashboard.shown()
+        if path == WAIT and referer in PAGES:
+            if self.views.on_screen.wait(WAIT_SECONDS):
+                return self.send(200, PIXEL, "image/gif")
+            return self.json(500, {"code": "view_not_shown"})
+        if path == SHOWN and referer in PAGES and self.views.shown(referer):
             return self.json(200, {"status": "shown"})
         return self.json(404, {"code": "not_found"})
 

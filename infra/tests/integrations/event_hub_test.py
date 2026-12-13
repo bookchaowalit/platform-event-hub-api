@@ -644,37 +644,46 @@ class HubTests(unittest.TestCase):
                 return exc.code, exc.headers, exc.read()
 
         try:
-            with patch.object(preview.Handler, "dashboard", preview.Dashboard()):
+            with patch.object(preview.Handler, "views", preview.Views()):
                 assert get("/health")[0] == 200
-                # What the checker does: each load of / shows the dashboard, then /signed-out.
-                for _width in range(2):
-                    code, headers, body = get("/")
+                # What the checker does: each load shows its route's view, / then /signed-out.
+                for path in ("/", "/", "/signed-out", "/signed-out"):
+                    code, headers, body = get(path)
                     assert code == 200
                     # The real page, plus only the probe script before </html>.
                     assert body.count(preview.PROBE) == 1
                     assert body.replace(preview.PROBE, b"") == page_bytes
                     assert headers["Content-Security-Policy"] == transport.ADMIN_CSP
-                    code, _, body = get("/api/status", "/")
-                    assert (code, json.loads(body)) == (200, sample)
-                    assert get(preview.SHOWN, "/")[0] == 200
+                    code, _, body = get("/api/status", path)
+                    if path == "/":
+                        assert (code, json.loads(body)) == (200, sample)
+                    else:
+                        assert code == 401
+                    assert get(preview.SHOWN, path)[0] == 200
                     # The image that holds the page's load event answers once it was shown.
-                    code, headers, body = get(preview.WAIT, "/")
+                    code, headers, body = get(preview.WAIT, path)
                     assert (code, headers["Content-Type"]) == (200, "image/gif")
                     assert body[:6] == b"GIF89a"
-                for _width in range(2):
-                    assert get("/signed-out")[::2] == (200, page_bytes)
-                    assert get("/api/status", "/signed-out")[0] == 401
                 assert get(transport.FONT_PATH)[2][:4] == b"wOF2"
             # The probe looks for an event id that is only in the sample data.
             assert b"sensor-demo-0005" in preview.PROBE
             assert any(r["event_id"] == "sensor-demo-0005" for r in sample["events"])
-            with patch.object(preview.Handler, "dashboard", preview.Dashboard()):
-                # A load of / that got its data but never showed the dashboard fails the check.
+            with patch.object(preview.Handler, "views", preview.Views()):
+                # A load that never showed its view fails the check; another page's report
+                # does not count.
                 assert get("/")[0] == 200
                 assert get("/api/status", "/")[0] == 200
                 assert get(preview.SHOWN, "/signed-out")[0] == 404
                 assert get("/signed-out")[0] == 500
                 assert get("/health")[0] == 500
+            views = preview.Views()
+            views.page_load("/")
+            with (
+                patch.object(preview, "WAIT_SECONDS", 0.1),
+                patch.object(preview.Handler, "views", views),
+            ):
+                # The image never answers 200 for a view that was not shown.
+                assert get(preview.WAIT, "/")[0] == 500
         finally:
             server.shutdown()
             server.server_close()
