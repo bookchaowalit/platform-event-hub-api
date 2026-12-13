@@ -102,3 +102,10 @@ def test_the_image_command_parses_its_arguments(tmp_path):
     )
     assert result.returncode == 0, result.stderr.strip().splitlines()[-1:]
     assert "serve" in result.stdout
+
+
+def test_the_image_ships_the_admin_font_with_its_licence(tmp_path):
+    # The OFL lets the font be redistributed only together with its licence text.
+    fonts = build_app(tmp_path) / "infra/event-hub/fonts"
+    assert (fonts / "NotoSansThai-Variable.woff2").read_bytes()[:4] == b"wOF2"
+    assert "SIL OPEN FONT LICENSE" in (fonts / "OFL.txt").read_text("utf-8").upper()

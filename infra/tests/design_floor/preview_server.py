@@ -52,17 +52,20 @@ ADMIN_CSP = (
     "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
-# Holds the load event with a hidden image (WAIT) and reports that the dashboard is on
-# screen: #app shown, #login hidden, the sample sources, rule and an event row drawn (an
-# event id that is only in status.json).
+# Holds the load event with a hidden image (WAIT) and reports that the dashboard is drawn:
+# #app, a source and a rule control, and a row of each table rendered visible (not
+# display:none, visibility:hidden or opacity 0), one of them an event id that is only in
+# status.json, and #login not visible.
 PROBE = (
     b"<script>(()=>{const end=Date.now()+15000,id=x=>document.getElementById(x),"
+    b"q=s=>document.querySelector(s),"
+    b"v=e=>!!e&&e.checkVisibility({opacityProperty:true,visibilityProperty:true}),"
     b"img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();"
     b"img.src='" + WAIT.encode() + b"';document.body.append(img);"
-    b"(function look(){const app=id('app'),login=id('login');"
-    b"if(app&&!app.hidden&&login&&login.hidden&&id('sources').children.length"
-    b"&&id('rules').children.length"
-    b"&&[...document.querySelectorAll('#events td')].some(td=>td.textContent==='sensor-demo-0005'))"
+    b"(function look(){const row=[...document.querySelectorAll('#events td')]"
+    b".find(td=>td.textContent==='sensor-demo-0005');"
+    b"if(!v(id('login'))&&[id('app'),q('#sources input'),q('#rules input[type=number]'),"
+    b"row,q('#notices td'),q('#rejections td')].every(v))"
     b"{fetch('" + SHOWN.encode() + b"');return}"
     b"if(Date.now()<end)setTimeout(look,100)})()})()</script>"
 )
