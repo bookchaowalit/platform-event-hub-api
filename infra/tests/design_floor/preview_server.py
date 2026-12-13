@@ -15,13 +15,15 @@ loopback only) answers like a signed-in hub:
 The page swallows a failed first `/api/status`, so the check could pass on a page that
 does not show what the route is for. To stop that, both pages get one more script (PROBE;
 no markup or style of its own) that waits until the route's view is on screen: on `/` the
-dashboard (its status line, every input and button, and a row of each table, one of them
-an event id only in status.json) and not the sign-in form; on `/signed-out` the sign-in
-form with every input and button, and not the dashboard. "On screen" means not hidden,
-transparent or invisible, with a size left after any scroll container clips it, and on top
-at its centre (so clip-path or a covering element fails too). It scrolls only what a user
-can scroll (overflow auto or scroll, and the page), by setting scroll positions rather than
-with scrollIntoView (which moves the browser's Tab starting point), and puts them back. Then it asks `/preview/shown`.
+dashboard (its status line, the refresh, retry and save buttons, every input and button,
+and a row of each table, one of them an event id only in status.json) and not the sign-in
+form; on `/signed-out` the sign-in form with every input and button, and not the
+dashboard. "On screen" means not hidden, transparent or invisible, with a size left after
+any scroll container clips it, and on top at its centre whatever its pointer-events (so
+clip-path or a covering element fails too). It scrolls only what a user can scroll
+(overflow auto or scroll, and the page), by setting scroll positions rather than with
+scrollIntoView (which moves the browser's Tab starting point), and puts them back. Then it
+asks `/preview/shown`.
 
 The checker measures once the page's load event has fired, so PROBE holds that event with
 a hidden image, `/preview/wait`, that answers only once the view was reported. If it never
@@ -76,11 +78,12 @@ if(c.overflowX!=='visible'||c.overflowY!=='visible'){const b=a.getBoundingClient
 left=Math.max(left,b.left);top=Math.max(top,b.top);right=Math.min(right,b.right);bottom=Math.min(bottom,b.bottom);}}
 left=Math.max(left,0);top=Math.max(top,0);right=Math.min(right,innerWidth);bottom=Math.min(bottom,innerHeight);
 if(right-left<1||bottom-top<1)return false;
-const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
+const all=document.createElement('style');all.textContent='*,*::before,*::after{pointer-events:auto!important}';
+document.head.append(all);const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);all.remove();
 return !!hit&&(hit===e||e.contains(hit));};
 const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find(td=>td.textContent==='sensor-demo-0005');
 const controls=[...document.querySelectorAll('#app input,#app button')];
-return !seen(id('login'))&&controls.length>=6&&[id('app'),id('health'),...controls,
+return !seen(id('login'))&&controls.length>=6&&[id('app'),id('health'),id('refresh'),id('retry'),id('save'),...controls,
 row,q('#notices td'),q('#rejections td')].every(seen);};
 const signIn=()=>!seen(id('app'))&&[id('login'),id('loginForm'),id('token'),q('#loginForm button'),
 ...document.querySelectorAll('#login input,#login button')].every(seen);
