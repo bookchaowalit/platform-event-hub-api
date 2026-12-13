@@ -14,11 +14,14 @@ loopback only) answers like a signed-in hub:
 
 The page swallows a failed first `/api/status` and then shows the sign-in form, so the
 check could pass on `/` without seeing the dashboard. To stop that, `/` gets one more
-script (PROBE, no markup or style) that waits until the dashboard is shown with the sample
+script (PROBE; no markup or style of its own) that waits until the dashboard is shown with the sample
 rows and the sign-in form is hidden, then asks `/preview/shown`. Every load of `/` must do
 that before the next page load; otherwise every later request answers 500 and the check
-fails. Keep `/signed-out` after `/` in design-floor.json, so the last `/` load is followed
-by one.
+fails. The checker measures once the page's load event has fired, so PROBE also holds that
+event: it adds a hidden image, `/preview/wait`, that answers only once the dashboard was
+reported (or after WAIT_SECONDS), so the dashboard is on screen before anything is
+measured. Keep `/signed-out` after `/` in design-floor.json, so the last `/` load is
+followed by one.
 
 Nothing here is used by the hub itself, and the hub's image does not contain it.
 """
@@ -38,15 +41,24 @@ EVENT_HUB = HERE.parents[1] / "event-hub"
 FONT_PATH = "/fonts/NotoSansThai-Variable.woff2"
 SIGNED_OUT = "/signed-out"
 SHOWN = "/preview/shown"
+WAIT = "/preview/wait"
+WAIT_SECONDS = 15
+# A transparent 1x1 GIF for WAIT.
+PIXEL = bytes.fromhex(
+    "47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"
+)
 # Same as event_hub_transport.ADMIN_CSP (a test keeps the two equal).
 ADMIN_CSP = (
     "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
-# Reports that the dashboard is on screen: #app shown, #login hidden, the sample sources,
-# rule and an event row drawn (an event id that is only in status.json).
+# Holds the load event with a hidden image (WAIT) and reports that the dashboard is on
+# screen: #app shown, #login hidden, the sample sources, rule and an event row drawn (an
+# event id that is only in status.json).
 PROBE = (
-    b"<script>(()=>{const end=Date.now()+15000,id=x=>document.getElementById(x);"
+    b"<script>(()=>{const end=Date.now()+15000,id=x=>document.getElementById(x),"
+    b"img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();"
+    b"img.src='" + WAIT.encode() + b"';document.body.append(img);"
     b"(function look(){const app=id('app'),login=id('login');"
     b"if(app&&!app.hidden&&login&&login.hidden&&id('sources').children.length"
     b"&&id('rules').children.length"
@@ -78,16 +90,21 @@ class Dashboard:
         self.lock = threading.Lock()
         self.waiting = False  # `/` was served and has not reported the dashboard yet
         self.broken = False
+        self.on_screen = (
+            threading.Event()
+        )  # the last load of `/` reported the dashboard
 
     def page_load(self, path: str) -> None:
         with self.lock:
             if self.waiting:
                 self.broken = True
             self.waiting = path == "/"
+            self.on_screen.clear()
 
     def shown(self) -> None:
         with self.lock:
             self.waiting = False
+            self.on_screen.set()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -135,6 +152,9 @@ class Handler(BaseHTTPRequestHandler):
             if referer == SIGNED_OUT:
                 return self.json(401, {"code": "unauthorized"})
             return self.json(200, sample_status())
+        if path == WAIT and referer == "/":
+            self.dashboard.on_screen.wait(WAIT_SECONDS)
+            return self.send(200, PIXEL, "image/gif")
         if path == SHOWN and referer == "/":
             self.dashboard.shown()
             return self.json(200, {"status": "shown"})

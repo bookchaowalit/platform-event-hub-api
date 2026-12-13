@@ -657,6 +657,10 @@ class HubTests(unittest.TestCase):
                     code, _, body = get("/api/status", "/")
                     assert (code, json.loads(body)) == (200, sample)
                     assert get(preview.SHOWN, "/")[0] == 200
+                    # The image that holds the page's load event answers once it was shown.
+                    code, headers, body = get(preview.WAIT, "/")
+                    assert (code, headers["Content-Type"]) == (200, "image/gif")
+                    assert body[:6] == b"GIF89a"
                 for _width in range(2):
                     assert get("/signed-out")[::2] == (200, page_bytes)
                     assert get("/api/status", "/signed-out")[0] == 401
