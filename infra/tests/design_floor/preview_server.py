@@ -19,9 +19,9 @@ dashboard (its status line, every input and button, and a row of each table, one
 an event id only in status.json) and not the sign-in form; on `/signed-out` the sign-in
 form with every input and button, and not the dashboard. "On screen" means not hidden,
 transparent or invisible, with a size left after any scroll container clips it, and on top
-at its centre (so clip-path or a covering element fails too). It scrolls by setting scroll
-positions, not with scrollIntoView (which moves the browser's Tab starting point), and puts
-them all back. Then it asks `/preview/shown`.
+at its centre (so clip-path or a covering element fails too). It scrolls only what a user
+can scroll (overflow auto or scroll, and the page), by setting scroll positions rather than
+with scrollIntoView (which moves the browser's Tab starting point), and puts them back. Then it asks `/preview/shown`.
 
 The checker measures once the page's load event has fired, so PROBE holds that event with
 a hidden image, `/preview/wait`, that answers only once the view was reported. If it never
@@ -67,7 +67,8 @@ const keep=a=>{if(!saved.has(a))saved.set(a,[a.scrollLeft,a.scrollTop]);};
 const seen=e=>{if(!e||!e.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false;
 const mid=x=>{const r=x.getBoundingClientRect();return[(r.left+r.right)/2,(r.top+r.bottom)/2];};
 for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){const c=getComputedStyle(a);
-if(c.overflowX!=='visible'||c.overflowY!=='visible'){keep(a);const[ex,ey]=mid(e),[ax,ay]=mid(a);a.scrollLeft+=ex-ax;a.scrollTop+=ey-ay;}}
+const sx=/auto|scroll/.test(c.overflowX),sy=/auto|scroll/.test(c.overflowY);
+if(sx||sy){keep(a);const[ex,ey]=mid(e),[ax,ay]=mid(a);if(sx)a.scrollLeft+=ex-ax;if(sy)a.scrollTop+=ey-ay;}}
 keep(document.documentElement);{const[ex,ey]=mid(e);scrollBy(ex-innerWidth/2,ey-innerHeight/2);}
 const r=e.getBoundingClientRect();let left=r.left,top=r.top,right=r.right,bottom=r.bottom;
 for(let a=e.parentElement;a&&a!==document.documentElement;a=a.parentElement){const c=getComputedStyle(a);
@@ -81,7 +82,8 @@ const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find
 const controls=[...document.querySelectorAll('#app input,#app button')];
 return !seen(id('login'))&&controls.length>=6&&[id('app'),id('health'),...controls,
 row,q('#notices td'),q('#rejections td')].every(seen);};
-const signIn=()=>!seen(id('app'))&&[id('login'),...document.querySelectorAll('#login input,#login button')].every(seen);
+const signIn=()=>!seen(id('app'))&&[id('login'),id('loginForm'),id('token'),q('#loginForm button'),
+...document.querySelectorAll('#login input,#login button')].every(seen);
 const ready=location.pathname==='/signed-out'?signIn:dashboard;
 const img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();
 img.src='/preview/wait';document.body.append(img);
