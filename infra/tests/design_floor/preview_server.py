@@ -15,13 +15,13 @@ loopback only) answers like a signed-in hub:
 The page swallows a failed first `/api/status`, so the check could pass on a page that
 does not show what the route is for. To stop that, both pages get one more script (PROBE;
 no markup or style of its own) that waits until the route's view is on screen: on `/` the
-dashboard (its controls and a row of each table, one of them an event id only in
-status.json) and not the sign-in form; on `/signed-out` the sign-in form and not the
-dashboard. "On screen" means not hidden, transparent or invisible, with a size left after
-any scroll container clips it, and on top at its centre when scrolled to (so clip-path or a
-covering element fails too). It scrolls by setting scroll positions, not with
-scrollIntoView (which moves the browser's Tab starting point), and puts them all back. Then it asks
-`/preview/shown`.
+dashboard (its status line, every input and button, and a row of each table, one of them
+an event id only in status.json) and not the sign-in form; on `/signed-out` the sign-in
+form with every input and button, and not the dashboard. "On screen" means not hidden,
+transparent or invisible, with a size left after any scroll container clips it, and on top
+at its centre (so clip-path or a covering element fails too). It scrolls by setting scroll
+positions, not with scrollIntoView (which moves the browser's Tab starting point), and puts
+them all back. Then it asks `/preview/shown`.
 
 The checker measures once the page's load event has fired, so PROBE holds that event with
 a hidden image, `/preview/wait`, that answers only once the view was reported. If it never
@@ -78,9 +78,10 @@ if(right-left<1||bottom-top<1)return false;
 const hit=document.elementFromPoint((left+right)/2,(top+bottom)/2);
 return !!hit&&(hit===e||e.contains(hit));};
 const dashboard=()=>{const row=[...document.querySelectorAll('#events td')].find(td=>td.textContent==='sensor-demo-0005');
-return !seen(id('login'))&&[id('app'),id('health'),id('refresh'),id('retry'),q('#sources input'),
-q('#rules input[type=number]'),id('save'),row,q('#notices td'),q('#rejections td')].every(seen);};
-const signIn=()=>!seen(id('app'))&&[id('login'),id('token'),q('#loginForm button')].every(seen);
+const controls=[...document.querySelectorAll('#app input,#app button')];
+return !seen(id('login'))&&controls.length>=6&&[id('app'),id('health'),...controls,
+row,q('#notices td'),q('#rejections td')].every(seen);};
+const signIn=()=>!seen(id('app'))&&[id('login'),...document.querySelectorAll('#login input,#login button')].every(seen);
 const ready=location.pathname==='/signed-out'?signIn:dashboard;
 const img=new Image();img.alt='';img.hidden=true;img.onload=img.onerror=()=>img.remove();
 img.src='/preview/wait';document.body.append(img);
