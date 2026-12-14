@@ -5,6 +5,7 @@
 !event-hub/index.html
 !event-hub/fonts/
 !event-hub/fonts/NotoSansThai-Variable.woff2
+!event-hub/fonts/OFL.txt
 !scripts/
 !scripts/data_lake/
 !scripts/data_lake/*.py

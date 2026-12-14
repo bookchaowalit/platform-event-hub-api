@@ -11,6 +11,6 @@ COPY scripts/cli/data-intake-cli.py /app/infra/scripts/cli/
 COPY scripts/services/event_hub.py scripts/services/event_hub_transport.py scripts/services/_sentry.py /app/infra/scripts/services/
 COPY database/migrations/033_source_registry_intake_queue.sql /app/infra/database/migrations/
 COPY event-hub/config.json event-hub/index.html /app/infra/event-hub/
-COPY event-hub/fonts/NotoSansThai-Variable.woff2 /app/infra/event-hub/fonts/
+COPY event-hub/fonts/NotoSansThai-Variable.woff2 event-hub/fonts/OFL.txt /app/infra/event-hub/fonts/
 USER 1000:1000
 CMD ["python", "infra/scripts/services/event_hub.py", "serve", "--bind", "0.0.0.0", "--mqtt-host", "mqtt", "--mqtt-port", "1883"]

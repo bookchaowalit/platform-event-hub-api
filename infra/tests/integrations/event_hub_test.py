@@ -601,6 +601,94 @@ class HubTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
+    def test_design_floor_preview_matches_the_hub(self):
+        # The design floor checks the admin page against preview_server.py and its sample
+        # data; keep both in the shape the real hub serves.
+        preview_dir = ROOT / "infra/tests/design_floor"
+        sys.path.insert(0, str(preview_dir))
+        try:
+            import preview_server as preview  # noqa: E402 - from the design floor folder
+        finally:
+            sys.path.remove(str(preview_dir))
+        assert preview.ADMIN_CSP == transport.ADMIN_CSP
+        assert preview.FONT_PATH == transport.FONT_PATH
+
+        self.send(self.event(38, "high"))
+        self.hub.receive(b"{", "sensor-demo", "mqtt")
+        real = self.hub.snapshot()
+        sample = preview.sample_status()
+        assert set(sample) == set(real) | {"mqtt_connected"}
+        assert sample["sources"] == real["sources"]
+        assert sample["rules"] == real["rules"]
+        for key in ("events", "notifications", "rejections"):
+            with self.subTest(key=key):
+                assert real[key]
+                assert sample[key]
+                assert {frozenset(r) for r in sample[key]} >= {
+                    frozenset(r) for r in real[key]
+                }
+                assert set().union(*sample[key]) == set().union(*real[key])
+
+        server = preview.ThreadingHTTPServer(("127.0.0.1", 0), preview.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        page_bytes = (ROOT / "infra/event-hub/index.html").read_bytes()
+
+        def get(path, referer=""):
+            request = Request(base + path, headers={"Referer": base + referer})
+            try:
+                with urlopen(request, timeout=5) as res:
+                    return res.status, res.headers, res.read()
+            except HTTPError as exc:
+                return exc.code, exc.headers, exc.read()
+
+        try:
+            with patch.object(preview.Handler, "views", preview.Views()):
+                assert get("/health")[0] == 200
+                # What the checker does: each load shows its route's view, / then /signed-out.
+                for path in ("/", "/", "/signed-out", "/signed-out"):
+                    code, headers, body = get(path)
+                    assert code == 200
+                    # The real page, plus only the probe script before </html>.
+                    assert body.count(preview.PROBE) == 1
+                    assert body.replace(preview.PROBE, b"") == page_bytes
+                    assert headers["Content-Security-Policy"] == transport.ADMIN_CSP
+                    code, _, body = get("/api/status", path)
+                    if path == "/":
+                        assert (code, json.loads(body)) == (200, sample)
+                    else:
+                        assert code == 401
+                    assert get(preview.SHOWN, path)[0] == 200
+                    # The image that holds the page's load event answers once it was shown.
+                    code, headers, body = get(preview.WAIT, path)
+                    assert (code, headers["Content-Type"]) == (200, "image/gif")
+                    assert body[:6] == b"GIF89a"
+                assert get(transport.FONT_PATH)[2][:4] == b"wOF2"
+            # The probe looks for an event id that is only in the sample data.
+            assert b"sensor-demo-0005" in preview.PROBE
+            assert any(r["event_id"] == "sensor-demo-0005" for r in sample["events"])
+            with patch.object(preview.Handler, "views", preview.Views()):
+                # A load that never showed its view fails the check; another page's report
+                # does not count.
+                assert get("/")[0] == 200
+                assert get("/api/status", "/")[0] == 200
+                assert get(preview.SHOWN, "/signed-out")[0] == 404
+                assert get("/signed-out")[0] == 500
+                assert get("/health")[0] == 500
+            views = preview.Views()
+            views.page_load("/")
+            with (
+                patch.object(preview, "WAIT_SECONDS", 0.1),
+                patch.object(preview.Handler, "views", views),
+            ):
+                # The image never answers 200 for a view that was not shown.
+                assert get(preview.WAIT, "/")[0] == 500
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
     def test_http_auth_origin_validation_and_config(self):
         values = {"operator": "fixture-operator", "http": {"app-demo": "fixture-app"}}
         server = HTTPServer(("127.0.0.1", 0), transport.handler_for(self.hub, values))

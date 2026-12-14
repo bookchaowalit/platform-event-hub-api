@@ -29,7 +29,7 @@ source = ["infra/scripts/services", "infra/scripts/cli"]
 python_version = "3.11"
 files = ["infra", "tests"]
 # The scripts import each other through sys.path inserts; mirror them so mypy resolves them.
-mypy_path = "infra/scripts:infra/scripts/utils:infra/scripts/services:infra/tests/support"
+mypy_path = "infra/scripts:infra/scripts/utils:infra/scripts/services:infra/tests/support:infra/tests/design_floor"
 explicit_package_bases = true
 # Not checked here: the vendored copies (store clients, data lake) and the SQLite test doubles.
 # They are maintained in solo-empire / data-lake (see ruff.toml and README); their types are

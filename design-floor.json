@@ -1,8 +1,12 @@
 {
   "floor": "1.0.0",
   "public": true,
-  "target": { "static": "infra/event-hub" },
-  "routes": ["/"],
+  "target": {
+    "serve": ["python3", "infra/tests/design_floor/preview_server.py", "--port", "4179"],
+    "url": "http://127.0.0.1:4179/health",
+    "timeoutSeconds": 30
+  },
+  "routes": ["/", "/signed-out"],
   "widths": [320, 375, 390, 768, 1440],
   "waivers": []
 }
